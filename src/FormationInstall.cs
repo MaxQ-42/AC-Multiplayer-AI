@@ -23,7 +23,8 @@ internal static class FormationInstall {
         // Only the local host can signal an active grid. Old requests never match a new session.
         if(File.Exists(DataFile("state")))Write(DataFile("state"),new byte[0]);
         bool attack=r["Attack"]!=0&&r.aiCount>0&&!r.Course.Special;
-        if(r["Rolling"]==0&&!attack)return;
+        bool banking=RollPlan.Banking(r);
+        if(r["Rolling"]==0&&!attack&&!banking)return;
         var track=r.Course;
         if(r["Rolling"]!=0&&(track.Special||track.Folder=="trento-bondone"||track.Meters<250||track.Meters>300000))
             throw new InvalidDataException("滚动发车需要有有效长度的封闭环赛布局，请切换为静止发车。");
@@ -39,7 +40,10 @@ internal static class FormationInstall {
             if(bytes.Length<1024||bytes[0]!='M'||bytes[1]!='Z')throw new InvalidDataException("滚动发车组件格式异常。");
             Write(Path.Combine(location,"NJFormation.dll"),bytes);
         }
-        Write(Path.Combine(root,"formation-662.txt"),Encoding.UTF8.GetBytes(track.Folder+"|"+r["Pace"]+"|"+track.Meters+"|"+r["Rolling"]+"|"+(attack?"1":"0")));
+        var plan=RollPlan.Get(r);
+        string cfg=string.Join("|",new object[]{track.Folder,plan.Cruise,track.Meters,r["Rolling"],attack?1:0,
+            plan.Mode,plan.Entry,plan.Pack,plan.Line,plan.Signal,banking?1:0,RollPlan.Daytona(r)?"layout_imsa_2026":"other"});
+        Write(Path.Combine(root,"formation-662.txt"),Encoding.UTF8.GetBytes(cfg));
         yml=yml.Replace("EnablePlugins: [","EnablePlugins: [NJFormation, ");
     }
     static void Write(string file,byte[] bytes){

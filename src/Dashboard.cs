@@ -14,7 +14,7 @@ partial class Dashboard:Form{
         "「车型与涂装」可逐车选择。点击「统一水平」只清除水平差异，保留车辆和涂装。",
         "点击左侧 AI，在右侧为它选择车型和涂装。",
         "按赛道当地时间同步，双方保留自己的 Pure 与画质。雨天需各自安装 RainFX。",
-        "暖胎圈默认关闭。开启后额外跑 1 圈，过线自动绿旗。房主可按 Ctrl + Shift + F8 放行。",
+        "滚动发车额外跑 1 圈。点「分段设置」调整节奏，过线再超车。房主可按 Ctrl + Shift + F8 放行。",
         "损伤与消耗为 0 时关闭。100% 对应常规倍率。",
         "这里管理全房许可。房主使用手动挡预设，车手使用自己的本机设置。",
         "车手可选同款。点击车辆预览或「选车」可直接进入 CM 车库。",
@@ -125,6 +125,7 @@ partial class Dashboard:Form{
             cars[1].ShowCar(settings.HumanModel(seatIndex),settings.HumanSkin(seatIndex));
             cars[1].Position=settings.Course.Special?"":invite.Checked?"—":"P"+settings.HumanSlot(seatIndex).ToString("00");
         }
+        UpdateRollCaption();
         circuit.Set(settings.Course);
         timeLabel.Text=settings["Hour"].ToString("00")+":"+settings["Minute"].ToString("00");
         weather.Text=settings.Label("Weather").Split(' ')[0];
@@ -164,9 +165,11 @@ partial class Dashboard:Form{
         int width=third?308:470;
         var c=Theme.PanelAt(panel,third?(i-8)*324:(i%2)*486,third?332:(i/2)*(dense?83:104),width,dense?77:94);
         var caption=Theme.LabelAt(c,opt.title,18,dense?4:11,width-36,24,9.8f,true,text);
+        if(opt.key=="Pace"){BuildRollCard(c,caption);return;}
         if(opt.key=="Zone")zoneCaption=caption;
         if(opt.choices!=null){
             var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
+            if(opt.key=="Straight")tooltip.SetToolTip(combo,"实车参考校准戴通纳 2026 赛道上四款 Oreca 07 的高速预判。其他组合按允许跑满极速处理。");
             if(opt.key=="Rolling")tooltip.SetToolTip(combo,"后视镜下方显示五灯，右侧显示跟车提示。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
             if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
             if(opt.key=="CornerG"||opt.key=="BrakeMps")tooltip.SetToolTip(combo,"仅作用于四款 Oreca 07 的 AI。自动按赛道选择，手动值随组别保存，换配置重开生效。");

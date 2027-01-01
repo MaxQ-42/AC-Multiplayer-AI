@@ -22,16 +22,21 @@ namespace NJFormation;
 public sealed class FormationModule : AssettoServerModule {
     protected override void Load(ContainerBuilder builder) {
         var fields=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|');
-        if(fields.Length!=5)throw new InvalidDataException("Invalid formation configuration");
+        if(fields.Length!=12)throw new InvalidDataException("Invalid formation configuration");
         NJAttack.Attack.FormationActive=fields[3]=="1";
         if(fields[3]=="1")builder.RegisterType<Formation>().As<IHostedService>().SingleInstance();
+        if(fields[10]=="1" && fields[0]=="rt_daytona" && fields[11]=="layout_imsa_2026")
+            builder.RegisterType<Banking>().As<IHostedService>().SingleInstance();
         if(fields[4]=="1")builder.RegisterType<NJAttack.Attack>().As<IHostedService>().SingleInstance();
     }
 }
 
 // The server is the only authority. No incoming network commands, voting or remote toggles.
-[OnlineEvent(Key="ACMAI_Formation_663")]
+[OnlineEvent(Key="ACMAI_Formation_664")]
 public sealed class Notice:OnlineEvent<Notice>{
+    [OnlineEventField(Name="stage")] public byte Stage;
+    [OnlineEventField(Name="spacing")] public byte Spacing;
+    [OnlineEventField(Name="crossed")] public byte Crossed;
     [OnlineEventField(Name="remaining")] public uint Remaining;
     [OnlineEventField(Name="progress")] public byte Progress;
     [OnlineEventField(Name="grid")] public byte Grid;
@@ -49,36 +54,96 @@ public sealed class Pacer {
     public int Phase {get;private set;}
     public double Progress {get;private set;}
     public double Pace {get;private set;}
+    public double Spacing {get;private set;}=13;
+    public byte Stage {get;private set;}
     public bool Released=>Phase==4;
-    public Pacer(int cruise,double length){
-        if(cruise<50||cruise>160||length<250||length>300000)throw new ArgumentOutOfRangeException();
-        Cruise=cruise;Length=length;Pace=cruise;
+    public bool Free {get;private set;}
+    public double Signal {get;}
+    public double Remaining=>Math.Max(0,(1-Progress)*Length);
+    public bool Legacy=>style==3;
+    readonly int style,entry,pack,line;
+    readonly double gather,ready,launch;
+    readonly bool daytona;
+    public Pacer(int cruise,double length,int mode=3,int roll=110,int close=80,int sprint=165,int signal=0,bool bank=false){
+        if(cruise<50||cruise>210||length<250||length>300000||mode<1||mode>3||
+            roll<50||roll>180||close<50||close>160||sprint<close||sprint>240||signal<0||signal>400)
+            throw new ArgumentOutOfRangeException();
+        style=mode;Cruise=cruise;Length=length;entry=roll;pack=close;line=sprint;daytona=bank;
+        gather=Math.Min(1250,Length*.26);
+        ready=Math.Min(420,Length*.095);
+        Signal=Legacy?0:Math.Min(signal,Length*.055);
+        launch=style==1&&Signal>0?Signal+Math.Min(35,Signal*.2):Signal;
+        Pace=Legacy?cruise:roll;
     }
-    public void Release(){Phase=4;Pace=0;}
+    static double Blend(double f){f=Math.Clamp(f,0,1);return f*f*(3-2*f);}
+    static double Mix(double a,double b,double f)=>a+(b-a)*Blend(f);
+    public void Release(bool force=true){Phase=4;Stage=6;Free=force||Legacy;Pace=0;}
     public void Step(long elapsed,double leader,uint laps){
         if(Released)return;
         if(double.IsFinite(leader))Progress=Math.Max(Progress,leader);
         if(elapsed<0){Phase=0;return;}
-        double left=Math.Max(0,(1-Progress)*Length),approach=Math.Min(1250,Length*.26);
-        double end=Math.Min(300,Length*.08);
-        double mix=Math.Clamp((approach-left)/Math.Max(1,approach-end),0,1);
-        Pace=Cruise-(Cruise-Math.Min(Cruise,80))*mix;
-        Phase=left<=end?3:left<=approach?2:1;
-        // A server-recorded lap is decisive even if a client's spline data is unavailable.
-        if(laps>=1||Progress>=1.0001)Release();
-        // A broken spline or lost telemetry must never leave a full field pace-limited forever.
-        if(elapsed>=Math.Max(90000,45000+Length*3600/Math.Min(Cruise,80)*2.25))Release();
+        double left=Remaining;
+        if(Legacy){
+            double end=Math.Min(300,Length*.08);
+            Pace=Cruise-(Cruise-Math.Min(Cruise,80))*Math.Clamp((gather-left)/Math.Max(1,gather-end),0,1);
+            Phase=left<=end?3:left<=gather?2:1;
+            Stage=(byte)(Phase==1?1:Phase==2?3:4);
+            Spacing=Phase>=2?9.5:13;
+        }else{
+            Phase=left<=ready?3:left<=gather?2:1;
+            double build=Blend(Progress/.085);
+            double cruise=entry+(Cruise-entry)*build;
+            Stage=(byte)(Progress<.08?0:1);
+            if(daytona){
+                // Roll through the infield, gain speed on the banking, settle
+                // ahead of the Le Mans chicane, then gather on the final arc.
+                double bank=Blend((Progress-.395)/.075);
+                cruise=entry+(Cruise-entry)*bank;
+                if(Progress<.385)Stage=0;
+                if(Progress>=.58){
+                    double trim=Math.Min(Cruise,Math.Min(125,entry));
+                    cruise=Mix(cruise,trim,(Progress-.58)/.064);
+                    cruise=Mix(cruise,Math.Min(Cruise,entry+22),(Progress-.705)/.065);
+                    Stage=(byte)(Progress<.71?2:1);
+                }
+            }
+            double merge=Blend((gather-left)/Math.Max(1,gather-ready));
+            Pace=cruise+(pack-cruise)*merge;
+            Spacing=14.5-4*merge;
+            if(Phase==2)Stage=3;
+            if(Phase==3)Stage=4;
+            // Only IMSA leads into the signal. WEC stays steady until lights out.
+            if(left<=launch && launch>Signal){
+                Pace=Mix(pack,Math.Min(line,pack+12),(launch-left)/(launch-Signal));Stage=5;
+            }
+        }
+        if(laps>=1||Progress>=1.0001||Signal>0&&left<=Signal)Release(false);
+        if(elapsed>=Math.Max(90000,45000+Length*3600/Math.Min(Math.Min(Cruise,80),Math.Min(entry,pack))*2.25))Release();
     }
     public double GapTarget(int index,double leader,double car,double front=-99){
-        if(Released)return double.PositiveInfinity;
-        double spacing=Phase>=2?9.5:13.0;
-        double delta=(leader-car)*Length-index*spacing;
-        double cap=index==0?Pace:Pace+Math.Clamp(delta*1.2,-Pace*.70,12);
+        if(Released){
+            if(Free||car>=1)return double.PositiveInfinity;
+            // Light is green. Ramp the ceiling over each car's run to the
+            // line, never change its actual acceleration, power or position.
+            double run=Math.Clamp(1-(1-car)*Length/Math.Max(1,Signal),0,1);
+            double from=style==1&&Signal>0?Math.Min(line,pack+12):pack;
+            return Math.Sqrt(from*from+(line*line-from*from)*run);
+        }
+        double delta=(leader-car)*Length-index*Spacing;
+        double headroom=Legacy?12:Phase==3?5:24;
+        double cap=index==0?Pace:Pace+Math.Clamp(delta*(Legacy?1.2:.68),-Pace*(Legacy?.70:.32),headroom);
         if(index!=0&&front> -2){
             double gap=(front-car)*Length;
-            if(gap<spacing)cap=Math.Min(cap,Math.Max(10,Pace+(gap-spacing)*3.2));
+            if(gap<Spacing)cap=Math.Min(cap,Math.Max(10,Pace+(gap-Spacing)*3.2));
+            else if(!Legacy)cap=Math.Min(cap,Pace+4+1.35*(gap-Spacing));
         }
-        return Math.Clamp(cap,10,Math.Min(165,Cruise+12));
+        if(daytona&&!Legacy){
+            double bend=Blend((car-.115)/.035)*Blend((.215-car)/.028);
+            cap=Math.Min(cap,Mix(232,105,bend));
+            double stop=Blend((car-.588)/.057)*Blend((.732-car)/.028);
+            cap=Math.Min(cap,Mix(232,125,stop));
+        }
+        return Math.Clamp(cap,10,Legacy?Math.Min(165,Cruise+12):232);
     }
 }
 public sealed class Formation(ACServer server,EntryCarManager manager,SessionManager sessions,
@@ -95,7 +160,9 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
     byte[] order=Array.Empty<byte>();
     Pacer pacer=null!;
     byte gridId;
-    int cruise,meters,lastPhase=-1;
+    int cruise,meters,lastPhase=-1,mode,roll,pack,line,zone,lastStage=-1;
+    bool daytona;
+    Pacer NewPacer()=>new Pacer(cruise,meters,mode,roll,pack,line,zone,daytona);
     long lastNotice=-5000,lastTick=-1000,greenAt;
     string sessionKey="";
     static string StateFile=>Path.Combine(AppContext.BaseDirectory,"formation-662.state");
@@ -112,7 +179,43 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         catch(IOException){return false;}
         catch(UnauthorizedAccessException){return false;}
     }
-    bool failed,done;
+    SessionState? failedSession,pending;
+    byte[]? candidate;
+    long pendingSince;
+    bool done;
+    // SessionManager exposes CurrentSession before it has populated Grid.
+    // NJFixedGrid may reorder it during SessionChanged. Wait for two matching
+    // snapshots on separate ticks before arming the new start.
+    bool GridReady(SessionState state,long now){
+        if(!ReferenceEquals(pending,state)){
+            if(session!=null){Restore();Publish(4);session=null;}
+            pending=state;pendingSince=now;candidate=null;
+            NJAttack.Attack.FormationActive=true;
+            Log.Information("[Formation] waiting for stable race grid");
+            return false;
+        }
+        if(now-pendingSince<100)return false;
+        byte[]? slots=null;
+        try{
+            var grid=state.Grid;
+            if(grid!=null)slots=grid.Where(c=>c!=null&&!c.IsSpectator).Select(c=>c.SessionId).ToArray();
+        }catch(InvalidOperationException){candidate=null;return false;}
+        var available=manager.EntryCars.Where(c=>!c.IsSpectator).Select(c=>c.SessionId).ToArray();
+        bool missing=slots==null||slots.Length==0||slots.Length!=available.Length||
+            slots.Distinct().Count()!=slots.Length||slots.Except(available).Any();
+        if(missing){
+            candidate=null;
+            if(now-pendingSince<2500||available.Length==0||state.SessionTimeMilliseconds< -2000)return false;
+            slots=available;
+            Log.Warning("[Formation] missing grid at countdown end, using configured slots");
+        }else if(candidate==null||!candidate.SequenceEqual(slots!)){
+            candidate=slots;return false;
+        }
+        if(!ReferenceEquals(state,sessions.CurrentSession))return false;
+        Begin(state,slots!);
+        pending=null;candidate=null;
+        return true;
+    }
     // Public speed properties have non-public setters in this server build.
     // Bind once, and fail at startup on a version mismatch. Never modify human controls.
     static Action<AiState,float> Setter(string name)=>typeof(AiState).GetProperty(name)!
@@ -122,13 +225,17 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
     public Task StartAsync(CancellationToken ct){
         string path=Path.Combine(AppContext.BaseDirectory,"formation-662.txt");
         var fields=File.ReadAllText(path).Trim().Split('|');
-        if(fields.Length!=5||fields[0]!=config.Server.Track.Split('/').Last())throw new InvalidDataException("Formation setting does not match selected track");
+        if(fields.Length!=12||fields[0]!=config.Server.Track.Split('/').Last())throw new InvalidDataException("Formation setting does not match selected track");
         cruise=int.Parse(fields[1],CultureInfo.InvariantCulture);
         meters=int.Parse(fields[2],CultureInfo.InvariantCulture);
-        pacer=new Pacer(cruise,meters);
+        mode=int.Parse(fields[5],CultureInfo.InvariantCulture);roll=int.Parse(fields[6],CultureInfo.InvariantCulture);
+        pack=int.Parse(fields[7],CultureInfo.InvariantCulture);line=int.Parse(fields[8],CultureInfo.InvariantCulture);
+        zone=int.Parse(fields[9],CultureInfo.InvariantCulture);
+        daytona=fields[0]=="rt_daytona"&&fields[11]=="layout_imsa_2026";
+        pacer=NewPacer();lastStage=-1;
         _=initial.Method;
         _=Notice.PacketType;
-        scripts.AddScript(Hud,"formation-663.lua");
+        scripts.AddScript(Hud,"formation-664.lua");
         server.Update+=Update;
         Log.Information("[Formation] host enabled. Cruise {Cruise} km/h, {Meters} m, local {Zone} {Time}",cruise,meters,weather.CurrentDateTime.Zone.Id,weather.CurrentDateTime.ToString());
         return Task.CompletedTask;
@@ -141,13 +248,13 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         foreach(var entry in passAfter)cooldown.SetValue(entry.Key,entry.Value);
         passAfter.Clear();originals.Clear();
     }
-    void Begin(SessionState state){
+    void Begin(SessionState state,byte[] grid){
         NJAttack.Attack.FormationActive=true;Restore();session=state;sessionKey=Guid.NewGuid().ToString("N");checkGo=0;
-        order=(state.Grid??throw new InvalidDataException("No formation grid")).Where(c=>!c.IsSpectator).Select(c=>c.SessionId).ToArray();
+        order=grid;
         Array.Clear(seen);Array.Clear(positions);Array.Clear(prev);
         gridId=unchecked((byte)(gridId+1));
         lastPhase=-1;lastNotice=-5000;done=false;greenAt=0;
-        pacer=new Pacer(cruise,meters);
+        pacer=NewPacer();lastStage=-1;
         Log.Information("[Formation] new grid, {Count} cars, one formation lap",order.Length);
     }
     double? Distance(EntryCar car){
@@ -156,24 +263,25 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         return car.Status.NormalizedPosition;
     }
     void Update(ACServer source,EventArgs args){
-        if(failed)return;
-        try{Tick();}
+        var active=sessions.CurrentSession;
+        if(active==null||ReferenceEquals(active,failedSession))return;
+        try{Tick(active);}
         catch(Exception ex){
-            failed=true;NJAttack.Attack.FormationActive=false;Restore();Publish(4);Log.Error(ex,"[Formation] control released");
+            failedSession=active;NJAttack.Attack.FormationActive=false;Restore();Publish(4);Log.Error(ex,"[Formation] control released for current session");
             manager.BroadcastChat("Formation unavailable - GREEN / free to race.");
         }
     }
-    void Tick(){
-        var state=sessions.CurrentSession;
-        if(state==null||state.Configuration.Type!=SessionType.Race){
-            if(session!=null){Restore();Publish(4);session=null;done=false;}return;
+    void Tick(SessionState state){
+        if(state.Configuration.Type!=SessionType.Race){
+            if(session!=null){Restore();Publish(4);session=null;done=false;}
+            pending=null;candidate=null;NJAttack.Attack.FormationActive=false;return;
         }
         long now=sessions.ServerTimeMilliseconds;
         if(now-lastTick<50)return;
         lastTick=now;
         // A real restart creates a new SessionState. Time changes, new laps, joins and
         // countdown corrections in an existing race must never arm formation again.
-        if(!ReferenceEquals(session,state))Begin(state);
+        if(!ReferenceEquals(session,state)&&!GridReady(state,now))return;
         if(done||order.Length==0)return;
         long elapsed=state.SessionTimeMilliseconds;
         if(state.IsStoppedByRaceControl)return;
@@ -198,17 +306,24 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             pacer.Release();Log.Information("[Formation] host requested GREEN");
         }
         int phase=pacer.Phase;
-        if(pacer.Released&&greenAt==0){Restore();greenAt=now;NJAttack.Attack.FormationActive=false;}
-        if(greenAt!=0&&now-greenAt>5500){done=true;return;}
+        if(pacer.Released&&greenAt==0){greenAt=now;if(pacer.Free)Restore();}
+        if(greenAt!=0&&now-greenAt>5500&&
+           (pacer.Free||now-greenAt>=32000||order.All(id=>!current[id]||positions[id]>=1))){
+            Restore();NJAttack.Attack.FormationActive=false;done=true;return;
+        }
+        if(lastStage!=pacer.Stage&&phase>0){
+            lastStage=pacer.Stage;
+            Log.Information("[Formation] stage {Stage} at {Distance:F0} m to line, reference {Speed:F0} km/h",lastStage,pacer.Remaining,pacer.Pace);
+        }
         bool notice=lastPhase!=phase||now-lastNotice>=(phase==0?500:phase==4?350:150);
         if(phase!=lastPhase){
             Publish(phase);
             manager.BroadcastChat(phase switch {
                 0=>"Rolling start: one formation lap after lights out.",
-                1=>"Formation: hold position, target "+cruise+" km/h. No overtaking.",
+                1=>"Formation: follow the changing target speed. No overtaking.",
                 2=>"Form up, hold position. Approach the start line.",
                 3=>"Stay in line. Wait for GREEN.",
-                _=>"GREEN - race now!"
+                _=>pacer.Free?"GREEN - race now!":"GREEN - accelerate, hold position until crossing the start line."
             });
             Log.Information("[Formation] phase {Phase} after {Seconds}s; leader {Progress:F3}, laps {Laps}",phase,elapsed/1000,pacer.Progress,state.LeaderLapCount);
             lastPhase=phase;
@@ -226,10 +341,16 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                 else if(m<6553.3)gap=(ushort)Math.Clamp((int)Math.Round(10*m),0,65533);
             }
             double speed=seen[id]?pacer.GapTarget(i,lead,positions[id],front):pacer.Pace;
-            if(car.AiControlled&&!pacer.Released){
+            bool released=pacer.Released&&(pacer.Free||!current[id]||positions[id]>=1);
+            if(car.AiControlled){
                 scratch.Clear();car.GetInitializedStates(scratch);
                 foreach(var ai in scratch){
-                    if(ai.InitialMaxSpeed<=0)continue;
+                    if(released){
+                        if(originals.Remove(ai,out float saved)){initial(ai,saved);ceiling(ai,saved);}
+                        if(passAfter.Remove(ai,out long timer))cooldown.SetValue(ai,timer);
+                        continue;
+                    }
+                    if(ai.InitialMaxSpeed<=0||!double.IsFinite(speed))continue;
                     if(!originals.TryGetValue(ai,out float normal))originals[ai]=normal=ai.InitialMaxSpeed;
                     // Suppress voluntary passes only. Keep the native stopped-obstacle path active.
                     if(!passAfter.ContainsKey(ai))passAfter[ai]=(long)cooldown.GetValue(ai)!;
@@ -240,11 +361,15 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                 }
             }else if(notice&&car.Client is {} driver){
                 double progress=pacer.Released?1:Math.Clamp(pacer.Progress,0,1);
-                driver.SendPacket(new Notice{
+                if(pacer.Released&&now-greenAt>5500)continue;
+                try{driver.SendPacket(new Notice{
+                    Stage=pacer.Stage,Spacing=(byte)Math.Round(pacer.Spacing*10),Crossed=(byte)(released?1:0),
                     Grid=gridId,Remaining=(uint)Math.Ceiling((1-progress)*meters),Progress=(byte)Math.Floor(progress*100),
                     Gap=gap,Ahead=(byte)(prior+1),Phase=(byte)phase,Pace=(byte)Math.Round(pacer.Pace),
-                    Slot=(byte)(i+1),Speed=pacer.Released?(byte)0:(byte)Math.Round(speed)
-                });
+                    Slot=(byte)(i+1),Speed=released||!double.IsFinite(speed)?(byte)0:(byte)Math.Clamp(Math.Round(speed),0,250)
+                });}catch(Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException){
+                    Log.Debug("[Formation] missed notice for disconnected slot {Slot}",id);
+                }
             }
         }
         if(notice)lastNotice=now;
@@ -275,7 +400,8 @@ local function deselect()
   preview=false
 end
 ac.OnlineEvent({
-  ac.StructItem.key('ACMAI_Formation_663'),
+  ac.StructItem.key('ACMAI_Formation_664'),
+  stage=ac.StructItem.byte(), spacing=ac.StructItem.byte(), crossed=ac.StructItem.byte(),
   remaining=ac.StructItem.uint32(), gap=ac.StructItem.uint16(),
   progress=ac.StructItem.byte(), grid=ac.StructItem.byte(), ahead=ac.StructItem.byte(),
   phase=ac.StructItem.byte(), pace=ac.StructItem.byte(), slot=ac.StructItem.byte(), speed=ac.StructItem.byte()
@@ -287,7 +413,7 @@ ac.OnlineEvent({
     deselect()
   elseif greenAt and m.phase~=4 then return end
   if m.phase==4 and not greenAt then greenAt=now end
-  packet={phase=m.phase,slot=m.slot,ahead=m.ahead,pace=m.pace,speed=m.speed,
+  packet={stage=m.stage,spacing=m.spacing,crossed=m.crossed,phase=m.phase,slot=m.slot,ahead=m.ahead,pace=m.pace,speed=m.speed,
           gap=m.gap,remaining=m.remaining,progress=m.progress,grid=m.grid}
   expiry=now+1.8
   hidden=false
@@ -363,11 +489,14 @@ local function distance(m)
   return tostring(m)..' m'
 end
 local function describe(s,actual)
-  if s.phase==4 then return '竞速','GREEN','正赛开始 · 允许超车','保持车道通过起点线',mint end
+  if s.phase==4 then
+    if s.crossed==1 then return '竞速','GREEN','已放行 · 允许超车','注意周围车辆',mint end
+    return '跟队','GREEN','加速过线 · 保持顺位','过起点线后再超车',mint
+  end
   local front=s.slot>1 and s.ahead>0
   local who=s.slot==1 and '领车' or front and ('跟 P'..s.ahead) or '待同步'
   local gap=s.gap/10
-  local desired=s.phase>=2 and 9.5 or 13
+  local desired=s.spacing/10
   local meta='领车距线 '..distance(s.remaining)
   local mark=s.slot==1 and '控制节奏' or '等待前车'
   local advice=s.phase==3 and '保持顺位 · 等五灯亮绿' or '保持位置 · 禁止超车'
@@ -383,6 +512,7 @@ local function describe(s,actual)
   elseif s.slot>1 then
     advice='保持顺位 · 等待前车数据'
   end
+  if s.stage==5 and tone==white then advice='平稳提速 · 等待绿旗' end
   if s.phase==0 then
     advice,tone='灯灭后依次跟车',white
     meta='拖动调整位置  ·  双击复位'
@@ -392,6 +522,7 @@ local function describe(s,actual)
   return who,mark,advice,meta,tone
 end
 
+local titles={[0]='驶出起点','加速巡航','准备减速','收拢车阵','等待绿旗','发车区'}
 local function drawGuide(k,hover)
   local s=packet
   local green=s.phase==4
@@ -413,7 +544,7 @@ local function drawGuide(k,hover)
   ui.pushDWriteFont(font)
   label('P'..s.slot,24,2,9,76,46,white)
   label(who,16,2,43,76,71,green and mint or muted)
-  label(stages[s.phase],20,90,3,194,31,accent,-1)
+  label((s.phase==0 or green) and stages[s.phase] or titles[s.stage] or stages[s.phase],20,90,3,194,31,accent,-1)
   label(mark,17,193,4,332,31,green and mint or tone==red and red or white,1)
   label(advice,19,90,29,336,56,tone,-1)
   label(meta,14,90,55,338,78,muted,-1)
@@ -499,7 +630,7 @@ function script.drawUI()
     right=w-guide.w*k-10
     top=max(312,h*0.22)+lamps.h*k+8
   end
-  if age<4 or guide.drag then
+  if age<4 or guide.drag or greenAt and packet.crossed==0 then
     place(guide,screen,cardK,right,top,drawGuide)
   end
   local phase=packet.phase
@@ -508,4 +639,85 @@ function script.drawUI()
   end
 end
 """;
+}
+
+// The banking is a sustained high-speed section. Calibrate only the planner's
+// braking preview on the matching layout. Never change power, grip, velocity,
+// spline geometry, obstacle checks or the entry to the chicane.
+public sealed class Banking(ACServer server,EntryCarManager manager,SessionManager sessions):IHostedService {
+    const string Fingerprint="5D6D38F80AC08A85D55FFAF38C920DC2CCB03039BDFED2CC293BDED615FEA898";
+    const System.Reflection.BindingFlags Flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+    readonly Dictionary<AiState,RaceSplineLayout> originals=new();
+    static readonly Action<AiState,float> limit=typeof(AiState).GetProperty("TargetSpeed")!
+        .GetSetMethod(true)!.CreateDelegate<Action<AiState,float>>();
+    RaceSplineLayout? tuned;
+    long next;
+    public Task StartAsync(CancellationToken ct){
+        try{
+            var file=Path.Combine(AppContext.BaseDirectory,"content","tracks","rt_daytona","layout_imsa_2026","ai","fast_lane.ai");
+            using var stream=File.OpenRead(file);
+            if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream))==Fingerprint)
+                server.Update+=Update;
+            else Log.Warning("[Banking] Original planner: different course line");
+        }catch(Exception){Log.Warning("[Banking] Original planner: calibration not available");}
+        return Task.CompletedTask;
+    }
+    void Reset(){
+        foreach(var pair in originals)pair.Key.ConfigureRace(pair.Value);
+        originals.Clear();
+    }
+    public Task StopAsync(CancellationToken ct){server.Update-=Update;Reset();return Task.CompletedTask;}
+    // Distance fractions and the sustained (not peak) reference in km/h.
+    static double Reference(double p){
+        if(p>=.466 && p<=.613)return Math.Min(307,255+(p-.466)*390);
+        if(p>=.775 && p<=.934)return Math.Min(309,264+(p-.775)*362);
+        if(p>.934 || p<.024)return 309;
+        return 0;
+    }
+    static RaceSplineLayout Build(AiState state,RaceSplineLayout basis){
+        var spline=(AssettoServer.Server.Ai.Splines.AiSpline)typeof(AiState).GetField("_spline",Flags)!.GetValue(state)!;
+        var points=spline.Points;
+        if(basis.Route.Count!=3600 || basis.Route[0]!=0 || Math.Abs(basis.LengthMeters-5701)>8)
+            throw new InvalidDataException("different layout");
+        var layout=RaceSplineLayout.Create(points,0);
+        var radii=(Dictionary<int,float>)typeof(RaceSplineLayout).GetField("_startFinishBrakingRadii",Flags)!.GetValue(layout)!;
+        int changes=0;
+        foreach(int id in layout.Route){
+            double p=layout.DistanceFromStart(id,0,points)/layout.LengthMeters;
+            double v=Reference(p);
+            if(v<=0)continue;
+            float radius=radii.GetValueOrDefault(id,points[id].Radius);
+            float plan=(float)(Math.Pow(v/3.6/.95,2)/(9.81*2.44));
+            if(radius>=160 && radius<plan){radii[id]=plan;changes++;}
+        }
+        Log.Information("[Banking] Daytona 2026 high-speed preview, {Count} points",changes);
+        return layout;
+    }
+    readonly List<AiState> states=new();
+    void Update(ACServer s,EventArgs e){
+        long now=sessions.ServerTimeMilliseconds;
+        try{
+            // The local Oreca reaches the top gear limit at about 312 km/h.
+            // Cap only the planner request, never add acceleration or set velocity.
+            foreach(var ai in states)
+                if(ai.TargetSpeed>312f/3.6f)limit(ai,312f/3.6f);
+            if(now<next)return;
+            next=now+350;
+            states.Clear();
+            foreach(var car in manager.EntryCars)if(car.AiControlled &&
+                car.Model is "yzd_oreca_07_imsa" or "yzd_oreca_07_2022" or "yzd_oreca_07_2021" or "yzd_oreca_07_2017")
+                car.GetInitializedStates(states);
+            foreach(var ai in states){
+                if(originals.ContainsKey(ai))continue;
+                if(typeof(AiState).GetField("_raceLayout",Flags)!.GetValue(ai) is not RaceSplineLayout layout)continue;
+                tuned??=Build(ai,layout);
+                originals[ai]=layout;
+                ai.ConfigureRace(tuned);
+            }
+            if(originals.Count>states.Count)
+                foreach(var ai in originals.Keys.Where(x=>!states.Contains(x)).ToArray()){
+                    ai.ConfigureRace(originals[ai]);originals.Remove(ai);
+                }
+        }catch(Exception ex){server.Update-=Update;Reset();Log.Warning(ex,"[Banking] Restored original planner");}
+    }
 }

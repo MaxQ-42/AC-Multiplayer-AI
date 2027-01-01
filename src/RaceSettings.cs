@@ -113,7 +113,7 @@ public partial class RaceSettings {
     public static readonly Option[] schema={
         new Option(0,"Skill","驾驶强度",86,0,100,"%"),new Option(0,"Aggression","进攻性",60,0,100,"%"),
         new Option(0,"SkillVar","强度浮动",0,0,100,"%"),new Option(0,"AggVar","进攻性浮动",0,0,100,"%"),
-        new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速"),
+        new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速|实车参考 · 戴通纳 Oreca 07"),
         new Option(0,"Fidelity","物理计算精度",1,"节省资源|均衡|高精度"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
         new Option(0,"Attack","AI 超车策略",1,"原版策略|积极争位 · 安全避让"),
         new Option(0,"CornerG","LMP2 过弯抓地",0,"自动|"+string.Join("|",CornerG.Select(x=>x+" g"))),
@@ -130,7 +130,13 @@ public partial class RaceSettings {
         new Option(3,"Grace","完赛宽限",150,30,1200,"秒"),new Option(3,"Result","成绩页停留",30,5,180,"秒"),
         new Option(3,"Order","正赛发车顺位",0,"手动指定|按上一节最佳圈"),new Option(3,"Reverse","加赛",0,"常规循环|每轮加赛 · 按最佳圈逆序"),
         new Option(3,"Rolling","暖胎圈 · 房主",0,"关闭 · 静止发车|开启 1 圈 · 滚动发车"),
-        new Option(3,"Pace","暖胎圈巡航速度",105,50,160,"km/h"),
+        new Option(3,"Pace","暖胎圈分段速度",140,50,210,"km/h"),
+        new Option(9,"RollMode","发车节奏",0,"自动|IMSA|WEC|旧版"),
+        new Option(9,"RollCustom","自定义暖胎",0,0,1),
+        new Option(9,"RollEntry","驶出发车格",140,50,180,"km/h"),
+        new Option(9,"RollPack","收队速度",110,50,160,"km/h"),
+        new Option(9,"RollLine","冲线目标",190,80,240,"km/h"),
+        new Option(9,"RollSignal","放行距离",180,0,400,"m"),
         new Option(4,"Grip","初始抓地力",100,75,100,"%"),new Option(4,"Gain","抓地提升 1% 所需圈数",10,1,1000,"圈"),
         new Option(4,"Transfer","场次间抓地继承",80,0,100,"%"),new Option(4,"TyresOut","允许出界轮数",2,0,4,"轮"),
         new Option(4,"Fuel","燃油消耗",0,0,300,"%"),new Option(4,"Wear","轮胎磨损",114,0,300,"%"),
@@ -259,7 +265,10 @@ public partial class RaceSettings {
         var s=new JavaScriptSerializer().Deserialize<RaceSettings>(data);
         if(s==null)throw new InvalidDataException("预设无效。");
         if(s.values!=null&&s.values.ContainsKey("Order")&&s.values["Order"]==2)s.values["Order"]=1;
-        if(s.values!=null)foreach(var opt in schema.Where(o=>o.key=="Zone"||o.key=="Season"||o.key=="Rolling"||o.key=="Pace"||o.key=="Attack"||o.key=="CornerG"||o.key=="BrakeMps"))
+        if(s.values!=null&&!s.values.ContainsKey("RollMode")&&s.trackKey=="rt_daytona-layout_imsa_2026"
+            &&s.values.ContainsKey("Straight")&&(s.values["Straight"]==1||s.values.ContainsKey("Skill")&&s.values["Skill"]==100)&&Prototypes.Contains(s.hostModel))
+            s.values["Straight"]=2;
+        if(s.values!=null)foreach(var opt in schema.Where(o=>o.section==9||o.key=="Zone"||o.key=="Season"||o.key=="Rolling"||o.key=="Pace"||o.key=="Attack"||o.key=="CornerG"||o.key=="BrakeMps"))
             if(!s.values.ContainsKey(opt.key))s.values[opt.key]=opt.def;
         // A missing aiCount in a previous release means the default grid of 15 AI.
         s.strength=UpgradeRows(s.strength);s.aggression=UpgradeRows(s.aggression);
@@ -361,7 +370,7 @@ public partial class RaceSettings {
         ini=ini.Replace("NAME=5-lap race","NAME="+ServerLaps+"-lap race").Replace("[RACE]",sessions+"[RACE]");
         yml=Set(yml,"RequiredRacePlayers",humanCount,true);
         yml=Set(yml,"EnableAi",aiCount>0?"true":"false",true);
-        yml=yml.Replace("  Race:", "  Race:\r\n    FullSpeedOnStraights: "+(this["Straight"]==1?"true":"false"));
+        yml=yml.Replace("  Race:", "  Race:\r\n    FullSpeedOnStraights: "+(this["Straight"]!=0?"true":"false"));
         var ai=new Dictionary<string,object>{
             {"Difficulty",Frac(this["Skill"])},{"Aggression",Frac(this["Aggression"])},
             {"DifficultyVariancePercent",this["SkillVar"]},{"AggressionVariancePercent",this["AggVar"]},

@@ -10,11 +10,11 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("神力科莎多人AI联机")]
 [assembly:AssemblyProduct("神力科莎多人AI联机")]
-[assembly:AssemblyVersion("6.6.3.0")]
-[assembly:AssemblyFileVersion("6.6.3.0")]
+[assembly:AssemblyVersion("6.6.4.0")]
+[assembly:AssemblyFileVersion("6.6.4.0")]
 internal static class AppFiles {
     internal const string Name="神力科莎多人AI联机";
-    internal const string Version="6.6.3";
+    internal const string Version="6.6.4";
     internal static bool PreviewMode{get;set;}
 #if QA && CLIENTPACK
     public static readonly bool HostPackage=false;
