@@ -33,14 +33,15 @@ internal sealed class RollPlan {
 partial class Dashboard {
     Label rollTitle,rollValue;
     void BuildRollCard(Panel cardPanel,Label title){
-        rollTitle=title;title.Width=310;
-        rollValue=Theme.LabelAt(cardPanel,"",18,28,300,38,10.2f,true,Theme.Text);
+        rollTitle=title;title.Width=294;
+        rollValue=Theme.LabelAt(cardPanel,"",18,28,294,38,10.2f,true,Theme.Text);
         var button=Theme.Btn(cardPanel,"分段设置",324,16,128,44,()=>{
             using(var dialog=new RollSetup(settings)){
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                 dialog.Apply(settings);Edited();
             }
         },false);
+        button.BringToFront();
         tooltip.SetToolTip(button,"可改驶出、巡航、收队、冲线速度和绿旗位置。需开启左侧暖胎圈后重新开房。");
     }
     void UpdateRollCaption(){

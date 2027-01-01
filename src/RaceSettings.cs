@@ -381,6 +381,13 @@ public partial class RaceSettings {
         ini=ini.Replace("NAME=5-lap race","NAME="+ServerLaps+"-lap race").Replace("[RACE]",sessions+"[RACE]");
         yml=Set(yml,"RequiredRacePlayers",humanCount,true);
         yml=Set(yml,"EnableAi",aiCount>0?"true":"false",true);
+        // Keep the main straight visible at normal cadence. Limit distant traffic
+        // for large grids rather than forcing all cars to full bandwidth.
+        if(aiCount>0){
+            int bubble=Total>24?650:850,far=Total>24?12:20;
+            if(!Regex.IsMatch(yml,@"(?m)^NetworkBubbleDistance:"))yml="NetworkBubbleDistance: "+bubble+"\r\n"+yml;
+            if(!Regex.IsMatch(yml,@"(?m)^OutsideNetworkBubbleRefreshRateHz:"))yml="OutsideNetworkBubbleRefreshRateHz: "+far+"\r\n"+yml;
+        }
         yml=yml.Replace("  Race:", "  Race:\r\n    FullSpeedOnStraights: "+(this["Straight"]!=0?"true":"false"));
         var ai=new Dictionary<string,object>{
             {"Difficulty",Frac(this["Skill"])},{"Aggression",Frac(this["Aggression"])},

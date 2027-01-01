@@ -44,6 +44,7 @@ public static class ModCatalog {
     }
 
     public static void Refresh(){
+        TrackGrid.ClearSectors();
         lock(sync){
             scannedCars=null;scannedTracks=null;
             skinCache.Clear();skinLabelCache.Clear();profileCache.Clear();hashCache.Clear();
@@ -66,9 +67,11 @@ public static class ModCatalog {
         try{
             var di=new DirectoryInfo(root);
             h^=(ulong)di.LastWriteTimeUtc.Ticks;h*=1099511628211UL;
-            var list=new List<Tuple<string,long>>(700);
+            var folders=di.GetDirectories();
+            var list=new Tuple<string,long>[folders.Length];
             bool vehicles=di.Name.Equals("cars",StringComparison.OrdinalIgnoreCase);
-            foreach(var sub in di.EnumerateDirectories()){
+            Parallel.For(0,folders.Length,new ParallelOptions{MaxDegreeOfParallelism=Math.Min(6,Environment.ProcessorCount)},i=>{
+                var sub=folders[i];
                 long changed=sub.LastWriteTimeUtc.Ticks;
                 // A CM install can change only a nested file. Retain metadata caching
                 // without relying exclusively on the parent directory timestamp.
@@ -87,10 +90,11 @@ public static class ModCatalog {
                         }
                     }
                 }
-                list.Add(Tuple.Create(sub.Name,changed));
-            }
-            list.Sort((a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a.Item1,b.Item1));
-            h^=(ulong)list.Count;h*=1099511628211UL;
+                list[i]=Tuple.Create(sub.Name,changed);
+            });
+            // Deterministic order keeps all previous cache keys valid.
+            Array.Sort(list,(a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a.Item1,b.Item1));
+            h^=(ulong)list.Length;h*=1099511628211UL;
             foreach(var item in list){
                 string nm=item.Item1;
                 for(int i=0;i<nm.Length;i++){h^=char.ToLowerInvariant(nm[i]);h*=1099511628211UL;}

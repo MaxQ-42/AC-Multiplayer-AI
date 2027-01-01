@@ -414,11 +414,19 @@ internal static class RacePhysicsCompatibility {
         return "无法为此赛道和车辆生成 AI 物理数据。"+(line.Length>0?"\n"+line:"");
     }
 
+    static readonly Dictionary<string,int> capacities=new Dictionary<string,int>();
     internal static int Capacity(string path){
-        using(var codec=new Codec())using(var data=codec.Read(path,false))using(var reader=new BinaryReader(data)){
+        // Match actual compressed content, including copies in different preset paths.
+        // Never persist or trust a filename, timestamp or file length as proof.
+        if(new FileInfo(path).Length>128*1024*1024)throw new InvalidDataException("AI 物理文件过大。");
+        var bytes=File.ReadAllBytes(path);
+        string key;using(var input=new MemoryStream(bytes,false))key=Digest(input);
+        lock(capacities){int saved;if(capacities.TryGetValue(key,out saved))return saved;}
+        using(var codec=new Codec())using(var data=codec.Decode(bytes,false))using(var reader=new BinaryReader(data)){
             if(Encoding.ASCII.GetString(reader.ReadBytes(8))!="ASRPHY01")throw new InvalidDataException("AI 物理数据格式无效。");
             int version=reader.ReadInt32(),count=reader.ReadInt32();
             if((version!=8&&version!=9)||count<2||count>254)throw new InvalidDataException("AI 发车位不足。");
+            lock(capacities){if(capacities.Count>=128)capacities.Clear();capacities[key]=count;}
             return count;
         }
     }
@@ -454,7 +462,9 @@ internal static class RacePhysicsCompatibility {
         public void Dispose(){FreeLibrary(module);}
         public MemoryStream Read(string path,bool reference){
             if(new FileInfo(path).Length>128*1024*1024)throw new InvalidDataException("AI 物理文件过大。");
-            byte[] src=File.ReadAllBytes(path);
+            return Decode(File.ReadAllBytes(path),reference);
+        }
+        public MemoryStream Decode(byte[] src,bool reference){
             if(reference)using(var s=new MemoryStream(src,false)){
                 if(Digest(s)!=Reference)throw new InvalidDataException("LMP2 车辆物理参考数据校验失败，请修复完整安装。");
             }

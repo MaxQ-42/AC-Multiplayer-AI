@@ -594,7 +594,8 @@ partial class Race : UserControl {
                 bool background=BackgroundMode;
                 bool racing=!test&&running&&launched&&verified&&lastReady;
                 long tick=sw.ElapsedMilliseconds;
-                bool refreshPeer=net!=null&&(!racing||sampledPeer==null||tick-sampledAt>=(background?30000:5000));
+                bool starting=!verified&&!running&&tick<10000;
+                bool refreshPeer=net!=null&&(starting?tick-sampledAt>=750:!racing||sampledPeer==null||tick-sampledAt>=(background?30000:5000));
                 if(refreshPeer){
                     sampledAt=tick;sampledPeer=null;sampledHub=false;
                     try{sampledPeer=PeerInfo(out sampledHub);}catch{}
@@ -739,6 +740,10 @@ partial class Race : UserControl {
                 }
                 if(test && sw.Elapsed.TotalSeconds>85)return 3;
                 int waitMs=quiet?5000:(launched?2600:1300);
+                // Only poll faster during startup. A partial response must still
+                // pass the original roster, version and UDP checks before entry.
+                if(!ready&&!running&&!choosing&&invalidPolls==0&&tick<10000)
+                    waitMs=host?175:(linked?340:770);
                 if(WaitHandle.WaitAny(new WaitHandle[]{cancel,wake},waitMs)==0)break;
             }
             return 0;

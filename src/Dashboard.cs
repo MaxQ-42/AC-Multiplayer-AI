@@ -1344,6 +1344,11 @@ partial class Dashboard:Form{
                 vp.AutoScrollPosition=Point.Empty;
             }
             t.Snap("compact"+w+"x"+h);
+            t.ShowPage(3);Application.DoEvents();
+            var segments=t.rollTitle.Parent.Controls.OfType<Button>().Single(x=>x.Text=="分段设置");
+            if(t.rollTitle.Bounds.IntersectsWith(segments.Bounds)||t.rollValue.Bounds.IntersectsWith(segments.Bounds)
+                ||!segments.Parent.ClientRectangle.Contains(segments.Bounds))throw new Exception("分段设置控件重叠");
+            t.Snap("segments"+w+"x"+h);
             t.ShowPage(0);
             if(vp.VerticalScroll.Visible)vp.AutoScrollPosition=new Point(0,vp.VerticalScroll.Maximum);
             t.Snap("compactDriver"+w+"x"+h);vp.AutoScrollPosition=Point.Empty;
@@ -1442,6 +1447,12 @@ partial class Dashboard:Form{
             CaptureDialog(typeof(VideoSettings),"video");CaptureDialog(typeof(Visibility),"fog");
             TestArea(1202,720);TestArea(1090,620);TestArea(1024,680);TestArea(930,605);TestArea(890,660);
             ShowPage(6);lap.Value=7;if(settings["Laps"]!=7||boxes["Laps"].Value!=7)throw new Exception("圈数同步失败");
+            // A one-driver profile has no occupied guest slot.
+            if(settings.humanCount==1){
+                if(guestCard.Visible||invite.Visible)throw new Exception("Unexpected guest slot");
+                humans.Value=2;
+            }
+            if(settings.humanCount<2)throw new Exception("Two driver QA requires a valid grid");
             pos1.Value=2;if(settings.hostSlot==settings.guestSlot)throw new Exception("同位冲突");
             invite.Checked=true;Snap("invite");
             foreach(int k in new[]{4,1,2,3,0,5}){venue=k;settings=RaceSettings.Load(Id);RefreshForm();Snap("venue"+k);}

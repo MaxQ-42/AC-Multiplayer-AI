@@ -10,11 +10,11 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("神力科莎多人AI联机")]
 [assembly:AssemblyProduct("神力科莎多人AI联机")]
-[assembly:AssemblyVersion("6.7.5.0")]
-[assembly:AssemblyFileVersion("6.7.5.0")]
+[assembly:AssemblyVersion("6.7.6.0")]
+[assembly:AssemblyFileVersion("6.7.6.0")]
 internal static class AppFiles {
     internal const string Name="神力科莎多人AI联机";
-    internal const string Version="6.7.5";
+    internal const string Version="6.7.6";
     internal static bool PreviewMode{get;set;}
 #if QA && CLIENTPACK
     public static readonly bool HostPackage=false;
@@ -85,6 +85,10 @@ static class Program {
                     if(!prepare)MessageBox.Show("同一端已在运行中，请返回已打开的联机窗口。",AppFiles.Name);
                     return 1;
                 }
+                // Overlap the existing read-only vehicle catalogue scan with startup checks.
+                // AllCars serializes its single cache publication with Refresh.
+                if(AppFiles.HostPackage&&!prepare&&!qa&&!test)
+                    System.Threading.Tasks.Task.Run(()=>{try{ModCatalog.AllCars();}catch{ /* normal UI path retries */ }});
                 try{Setup.VerifyFast();Updater.CleanupOldBinary();ProfileSync.SyncOnStart(Path.Combine(AppFiles.Root,"profiles"));}
                 catch(Exception ex){
                     MessageBox.Show("联机组件未通过检查。请重新运行朋友发来的安装包修复，个人设置会保留。\r\n"+ex.Message,AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);

@@ -155,8 +155,27 @@ internal static class TrackGrid {
         }
         return found;
     }
+    static readonly Dictionary<string,Split> sectorMemo=new Dictionary<string,Split>();
+    internal static void ClearSectors(){lock(sectorMemo)sectorMemo.Clear();}
+    static string SectorKey(string root,TrackData t,int option){
+        var b=new StringBuilder(root).Append("|").Append(t.Layout).Append("|").Append(option);
+        foreach(string f in Files(root,t.Layout).Concat(new[]{Ini(t.Layout),Path.Combine(t.Layout,@"ai\fast_lane.ai")})){
+            var file=new FileInfo(Path.Combine(root,f));
+            b.Append("|").Append(f).Append(":").Append(file.Exists?file.Length:-1).Append(":").Append(file.Exists?file.LastWriteTimeUtc.Ticks:0);
+        }
+        return b.ToString();
+    }
     internal static Split StartSector(TrackData track,int option){
         string root=Path.Combine(Visibility.GameDir(),"content","tracks",track.Folder);
+        string key=SectorKey(root,track,option);
+        lock(sectorMemo){Split hit;if(sectorMemo.TryGetValue(key,out hit))return hit;}
+        var result=ReadSector(root,track,option);
+        if(key==SectorKey(root,track,option)){
+            lock(sectorMemo){if(sectorMemo.Count>=64)sectorMemo.Clear();sectorMemo[key]=result;}
+        }
+        return result;
+    }
+    static Split ReadSector(string root,TrackData track,int option){
         var gates=new Dictionary<string,double[]>(StringComparer.OrdinalIgnoreCase);
         foreach(string f in Files(root,track.Layout)){
             string path=Path.Combine(root,f);

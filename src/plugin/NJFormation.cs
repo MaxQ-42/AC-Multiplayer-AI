@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
+using AssettoServer.Shared.Network.Packets.Outgoing;
 using System.Linq;
 using System.Numerics;
 using AssettoServer.Server.Ai.Physics;
@@ -25,12 +27,20 @@ public sealed class FormationModule : AssettoServerModule {
     protected override void Load(ContainerBuilder builder) {
         var fields=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|');
         if(fields.Length!=12)throw new InvalidDataException("Invalid formation configuration");
+        builder.RegisterDecorator<AssettoServer.Server.GeoParams.IGeoParamsProvider>((ctx,parameters,provider)=>{
+            var cfg=ctx.Resolve<ACServerConfiguration>();
+            if(!cfg.Server.RegisterToLobby&&cfg.Extra.NetworkBindAddress=="127.0.0.1")
+                return new PrivateRoomLocation();
+            return provider;
+        });
+        if(fields[3]=="local")return;
         builder.RegisterType<Presentation>().As<IHostedService>().SingleInstance();
         NJAttack.Attack.FormationActive=(fields[3]=="1"||fields[3].StartsWith("2:",StringComparison.Ordinal));
         if((fields[3]=="1"||fields[3].StartsWith("2:",StringComparison.Ordinal)))builder.RegisterType<Formation>().As<IHostedService>().SingleInstance();
         if(fields[10]=="1" && fields[0]=="rt_daytona" && fields[11]=="layout_imsa_2026")
             builder.RegisterType<Banking>().As<IHostedService>().SingleInstance();
         if(fields[4]=="1")builder.RegisterType<NJAttack.Attack>().As<IHostedService>().SingleInstance();
+        builder.RegisterType<MotionService>().As<IHostedService>().AsSelf().SingleInstance();
     }
 }
 
@@ -1600,5 +1610,170 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
                     ai.ConfigureRace(originals[ai]);originals.Remove(ai);
                 }
         }catch(Exception ex){server.Update-=Update;Reset();Log.Warning(ex,"[Banking] Restored original planner");}
+    }
+}
+
+// Server-side presentation only. Obtain packets from the native per-recipient
+// builder (sequence, visibility, colour, wheels, gear and status included).
+// Never write AI state: the obstacle detector can run between physics ticks.
+internal sealed class MotionService(ACServer server,EntryCarManager manager,SessionManager sessions,ACServerConfiguration config,AiUpdater? updater=null):IHostedService {
+    sealed class Sample {
+        public AiState? owner;
+        public Vector3 raw,angles,rate;
+        public long time,key;
+        public int spawn;
+        public bool valid;
+    }
+    readonly Sample?[] slots=new Sample?[256];
+    readonly List<AiState> cars=new(40);
+    readonly List<(EntryCar car,float distance,int interval)> held=new(40);
+    readonly PositionUpdateOut[] batch=new PositionUpdateOut[256];
+    double period;
+    bool active,announced;
+    long now;
+    float dt;
+    // The pinned server has no fractional time accessor. Check every member
+    // at startup and leave standard delivery in place on incompatible builds.
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_accumulatorMilliseconds")]
+    static extern ref double Phase(AiUpdater instance);
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_lastUpdateMilliseconds")]
+    static extern ref long StepTime(AiUpdater instance);
+    [UnsafeAccessor(UnsafeAccessorKind.Method,Name="set_NetworkDistanceSquared")]
+    static extern void SetDistance(EntryCar car,float radius);
+    [UnsafeAccessor(UnsafeAccessorKind.Method,Name="set_OutsideNetworkBubbleUpdateRateMs")]
+    static extern void SetInterval(EntryCar car,int delay);
+
+    public Task StartAsync(CancellationToken token){
+        if(updater==null)return Task.CompletedTask;
+        try{
+            period=1000d/config.Extra.AiParams.Race.UpdateHz;
+            if(period<5||period>35||!double.IsFinite(Phase(updater))||StepTime(updater)<0)return Task.CompletedTask;
+            var check=manager.EntryCars.FirstOrDefault(c=>c.AiControlled);
+            if(check==null)return Task.CompletedTask;
+            SetDistance(check,check.NetworkDistanceSquared);
+            SetInterval(check,check.OutsideNetworkBubbleUpdateRateMs);
+            server.Update+=Publish;
+            Log.Information("[Motion] immutable AI packets ready at {Hz} Hz physics, output {Net} Hz, range {Distance} m, distant {Far} Hz",
+                config.Extra.AiParams.Race.UpdateHz,config.Server.RefreshRateHz,config.Extra.NetworkBubbleDistance,config.Extra.OutsideNetworkBubbleRefreshRateHz);
+        }catch(Exception ex){Log.Warning(ex,"[Motion] standard AI output retained");}
+        return Task.CompletedTask;
+    }
+    readonly object gate=new();
+    bool stopped;
+    public Task StopAsync(CancellationToken token){
+        lock(gate){stopped=true;server.Update-=Publish;Release();}
+        return Task.CompletedTask;
+    }
+    // ACServer normally calls GetPositionUpdateForCar after Update. Defer
+    // that second copy only for AI slots already served in the current frame.
+    // Restore the original distance gate before building the next batch.
+    void Hold(){
+        foreach(var car in manager.EntryCars){
+            if(!car.AiControlled)continue;
+            held.Add((car,car.NetworkDistanceSquared,car.OutsideNetworkBubbleUpdateRateMs));
+            SetDistance(car,-1f);SetInterval(car,int.MaxValue);
+        }
+    }
+    void Release(){
+        foreach(var item in held){
+            SetDistance(item.car,item.distance);SetInterval(item.car,item.interval);
+        }
+        held.Clear();
+    }
+    static float Diff(float x)=>MathF.IEEERemainder(x,MathF.Tau);
+    bool Prepare(){
+        now=StepTime(updater!);
+        double phase=Phase(updater!);
+        if(now<=0||now>=int.MaxValue-60000L||phase<0||phase>=period||!double.IsFinite(phase))return false;
+        long key=(long)Math.Round((now-phase)*1000);
+        dt=(float)(phase*.001);
+        cars.Clear();
+        foreach(var car in manager.EntryCars)if(car.AiControlled)car.GetInitializedStates(cars);
+        foreach(var ai in cars){
+            var entry=ai.EntryCar;
+            if(!entry.AiControlled||!ai.Initialized)continue;
+            var st=ai.Status;
+            var vel=st.Velocity;
+            var ix=entry.SessionId;
+            var a=slots[ix]??=new Sample();
+            var pos=st.Position;var rot=st.Rotation;
+            float v2=vel.LengthSquared();
+            if(!(v2>.25f&&v2<22500f)||Math.Abs(now-st.Timestamp)>80||!float.IsFinite(pos.LengthSquared()+rot.LengthSquared())){
+                a.valid=false;a.owner=null;continue;
+            }
+            bool reset=a.owner!=ai||a.spawn!=ai.SpawnCounter||now<a.time||now-a.time>90||
+                key<a.key||key-a.key>90000;
+            float elapsed=(key-a.key)*.000001f;
+            if(!reset&&(pos-a.raw-vel*elapsed).LengthSquared()>.8f*.8f)reset=true;
+            if(reset)a.rate=Vector3.Zero;
+            else if(elapsed>.003f){
+                Vector3 r=new(Diff(rot.X-a.angles.X),Diff(rot.Y-a.angles.Y),Diff(rot.Z-a.angles.Z));
+                r/=elapsed;
+                a.rate=r.LengthSquared()<12f?r:Vector3.Zero;
+            }
+            a.owner=ai;a.spawn=ai.SpawnCounter;a.key=key;a.time=now;a.raw=pos;a.angles=rot;
+            a.valid=!reset;
+        }
+        return true;
+    }
+    int Fill(EntryCar to,PositionUpdateOut[] output){
+        int count=0;
+        foreach(var from in manager.EntryCars){
+            if(!from.AiControlled||from==to||!from.GetPositionUpdateForCar(to,out var u))continue;
+            var a=slots[u.SessionId];
+            if(a==null||!a.valid||a.time!=now||u.Position!=a.raw||u.Rotation!=a.angles){
+                output[count++]=u;
+                continue;
+            }
+            output[count++]=new PositionUpdateOut(u.SessionId,u.PakSequenceId,(uint)(now-to.TimeOffset),
+                u.Ping,u.Position+u.Velocity*dt,u.Rotation+a.rate*dt,u.Velocity,u.TyreAngularSpeedFL,
+                u.TyreAngularSpeedFR,u.TyreAngularSpeedRL,u.TyreAngularSpeedRR,
+                u.SteerAngle,u.WheelAngle,u.EngineRpm,u.Gear,u.StatusFlag,u.PerformanceDelta,u.Gas);
+        }
+        return count;
+    }
+    void Publish(ACServer s,EventArgs args){
+        lock(gate){
+            try{
+                Release();
+                if(stopped)return;
+                bool sent=false;active=false;
+                foreach(var to in manager.EntryCars){
+                    var client=to.Client;
+                    if(to.AiControlled||client==null||!client.HasSentFirstUpdate||!client.HasUdpEndpoint)continue;
+                    if(!active){if(!Prepare())return;active=true;}
+                    int n=Fill(to,batch);
+                    for(int i=0;i<n;i+=20){
+                        var part=batch.AsSpan(i,Math.Min(20,n-i));
+                        if(client.SupportsCSPCustomUpdate){
+                            var packet=new CSPPositionUpdate(part);
+                            client.SendPacketUdp(in packet);
+                        }else{
+                            var packet=new BatchedPositionUpdate((uint)(sessions.ServerTimeMilliseconds-to.TimeOffset),to.Ping,part);
+                            client.SendPacketUdp(in packet);
+                        }
+                        sent=true;
+                    }
+                }
+                if(sent){
+                    Hold();
+                    if(!announced){
+                        announced=true;
+                        Log.Information("[Motion] AI snapshots aligned, human cars excluded");
+                    }
+                }
+            }catch(Exception ex){
+                stopped=true;Release();server.Update-=Publish;
+                Log.Warning(ex,"[Motion] standard packets restored");
+            }
+        }
+    }
+}
+internal sealed class PrivateRoomLocation : AssettoServer.Server.GeoParams.IGeoParamsProvider {
+    public Task<AssettoServer.Server.GeoParams.GeoParams?> GetAsync(){
+        // Private connections use the already selected local endpoint. No public
+        // lobby, no WAN IP lookup. TrackClock remains the sole track time source.
+        Log.Information("[Room] private loopback, skipping public lobby location lookup");
+        return Task.FromResult<AssettoServer.Server.GeoParams.GeoParams?>(null);
     }
 }

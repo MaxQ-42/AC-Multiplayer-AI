@@ -26,7 +26,7 @@ internal static class FormationInstall {
         Write(DataFile("drive"),Encoding.ASCII.GetBytes(r.aiCount>0&&r["Fidelity"]==3?"1":"0"));
         bool attack=r["Attack"]!=0&&r.aiCount>0&&!r.Course.Special;
         bool banking=RollPlan.Banking(r);
-        if(r["Rolling"]==0&&(r.aiCount==0||r.Course.Special))return;
+        bool localOnly=r["Rolling"]==0&&(r.aiCount==0||r.Course.Special);
         var track=r.Course;
         if(r["Rolling"]!=0&&(track.Special||track.Folder=="trento-bondone"||track.Meters<250||track.Meters>300000))
             throw new InvalidDataException("滚动发车需要有有效长度的封闭环赛布局，请切换为静止发车。");
@@ -43,7 +43,7 @@ internal static class FormationInstall {
             Write(Path.Combine(location,"NJFormation.dll"),bytes);
         }
         var plan=RollPlan.Get(r);
-        string start=r["Rolling"].ToString();
+        string start=localOnly?"local":r["Rolling"].ToString();
         if(r["Rolling"]>=2){
             var split=TrackGrid.StartSector(track,r["Rolling"]);
             double frac=split.Millionths*.000001;

@@ -21,9 +21,38 @@ internal static class RaceView {
     internal static void End(){
         if(!AppFiles.PreviewMode)Update(Personal,null,Journal,false);
     }
-    static string Patch(string source,int index){
-        string name=index==0?"PHYSICS_EXPERIMENTS":"SMOKE";
-        string[] values=index==0?new[]{"EXTRAPOLATE_STATE=4"}:new[]{"NEW_HEATING=1","LONG_LASTING_SMOKE=0","HEATING_EXTRA=0","HEATING_EXTRA2=0"};
+    // CSP moved these settings between versions. Only enable keys present
+    // in the installed defaults, in the section where that build declares them.
+    static string SectionFor(string stock,string key){
+        string section="";
+        foreach(string row in stock.Split('\n')){
+            string line=row.Trim();
+            if(line.StartsWith("[")){
+                int end=line.IndexOf(']');
+                section=end>0?line.Substring(1,end-1).Trim().ToUpperInvariant():"";
+            }else if((section=="OTHER_EXPERIMENTS"||section=="PHYSICS_EXPERIMENTS")&&
+                     Regex.IsMatch(line,"^"+key+@"\s*=",RegexOptions.IgnoreCase))return section;
+        }
+        return "";
+    }
+    static string Display(string source,string extrapolate,string adaptive){
+        if(extrapolate.Length>0)source=Patch(source,extrapolate,new[]{"EXTRAPOLATE_STATE=4"});
+        if(adaptive.Length>0)source=Patch(source,adaptive,new[]{"ADAPTIVE_REMOTE_FACTOR=1"});
+        return source;
+    }
+    static string Smoke(string source){
+        return Patch(source,"SMOKE",new[]{"NEW_HEATING=1","LONG_LASTING_SMOKE=0","HEATING_EXTRA=0","HEATING_EXTRA2=0"});
+    }
+    static bool WrittenHere(string old,string original,int index){
+        if(old==original)return true;
+        if(index==1)return old==Smoke(original);
+        // Also recognize an interrupted session from 6.7.5, even after a CSP update.
+        string[] names={"","PHYSICS_EXPERIMENTS","OTHER_EXPERIMENTS"};
+        foreach(string a in names)foreach(string b in names)
+            if(old==Display(original,a,b))return true;
+        return false;
+    }
+    static string Patch(string source,string name,string[] values){
         string nl=source.Contains("\r\n")?"\r\n":"\n";
         string bom=source.StartsWith("\u00ef\u00bb\u00bf",StringComparison.Ordinal)?source.Substring(0,3):"";
         string src=source.Substring(bom.Length);
@@ -62,15 +91,16 @@ internal static class RaceView {
                         if(!File.Exists(record)||new FileInfo(record).Length>1048576)continue;
                         string original=Raw.GetString(File.ReadAllBytes(record));
                         // Only restore the exact file written by this launcher. Keep an external edit and its rollback copy.
-                        if(old!=original&&old!=Patch(original,i))continue;
+                        if(!WrittenHere(old,original,i))continue;
                         if(old!=original)Replace(live,original,old);
                         if(Raw.GetString(File.ReadAllBytes(live))==original)File.Delete(record);
                         continue;
                     }
                     if(File.Exists(record))continue;
                     string stock=File.ReadAllText(Path.Combine(defaults,file));
-                    if(i==0?!stock.Contains("EXTRAPOLATE_STATE"):!stock.Contains("NEW_HEATING")||!stock.Contains("LONG_LASTING_SMOKE"))continue;
-                    string changed=Patch(old,i);if(changed==old)continue;
+                    if(i==1&&(!stock.Contains("NEW_HEATING")||!stock.Contains("LONG_LASTING_SMOKE")))continue;
+                    string changed=i==0?Display(old,SectionFor(stock,"EXTRAPOLATE_STATE"),SectionFor(stock,"ADAPTIVE_REMOTE_FACTOR")):Smoke(old);
+                    if(changed==old)continue;
                     Directory.CreateDirectory(backup);
                     if((File.GetAttributes(backup)&FileAttributes.ReparsePoint)!=0)continue;
                     using(var stream=new FileStream(record,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
