@@ -720,6 +720,7 @@ public static class ModCatalog {
         if(string.IsNullOrEmpty(ac)||!ValidFolderId(carId))return "";
         string acd=Path.Combine(ac,"content","cars",carId,"data.acd");
         string dataDir=Path.Combine(ac,"content","cars",carId,"data");
+        if(!File.Exists(acd)&&File.Exists(Path.Combine(dataDir,"car.ini")))acd=RacePackage.ForRoom(carId);
         string stamp;
         if(File.Exists(acd)){
             stamp="acd|"+FileStamp(acd);
@@ -936,7 +937,8 @@ public static class ModCatalog {
         string ac=Visibility.GameDir();
         if(string.IsNullOrEmpty(ac))return;
         string srcCar=Path.Combine(ac,"content","cars",carId);
-        string srcAcd=Path.Combine(srcCar,"data.acd");
+        string srcAcd=RacePackage.ForRoom(carId);
+        if(srcAcd==null)throw new FileNotFoundException("找不到车辆物理数据 "+carId+"。请在 CM 检查车辆。");
         if(File.Exists(srcAcd)){
             CopyIfChanged(srcAcd,Path.Combine(dstCar,"data.acd"));
             return;
@@ -1018,7 +1020,7 @@ public static class ModCatalog {
         }
         CopyIfChanged(cached,targetPath);
     }
-    static void CompilePhysics(TrackData track,string ac,string[] sorted,string engineDir,string cacheDir,string tmp){
+    internal static void CompilePhysics(TrackData track,string ac,string[] sorted,string engineDir,string cacheDir,string tmp){
         // A single separator requests a track-only build. An empty argument is rejected.
         var argList=new List<string>{"--prepare-race-physics","--ac-root","\""+ac+"\"","--track",track.Folder};
         if(track.Layout.Length>0){argList.Add("--track-config");argList.Add(track.Layout);}

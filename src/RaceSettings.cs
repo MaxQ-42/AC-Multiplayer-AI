@@ -114,7 +114,7 @@ public partial class RaceSettings {
         new Option(0,"Skill","驾驶强度",86,0,100,"%"),new Option(0,"Aggression","进攻性",60,0,100,"%"),
         new Option(0,"SkillVar","强度浮动",0,0,100,"%"),new Option(0,"AggVar","进攻性浮动",0,0,100,"%"),
         new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速|自然加速 · 戴通纳 Oreca 07"),
-        new Option(0,"Fidelity","物理计算精度",3,"节省资源|均衡|高精度|高精度 · 动态轮胎"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
+        new Option(0,"Fidelity","物理计算精度",1,"节省资源|均衡|高精度|高精度 · 动态轮胎"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
         new Option(0,"Attack","AI 超车策略",1,"原版策略|积极争位 · 安全避让"),
         new Option(0,"CornerG","LMP2 过弯抓地",0,"自动|"+string.Join("|",CornerG.Select(x=>x+" g"))),
         new Option(0,"BrakeMps","LMP2 制动减速度",0,"自动|"+string.Join("|",BrakeMps.Select(x=>x+" m/s²"))),
@@ -131,7 +131,7 @@ public partial class RaceSettings {
         new Option(3,"Order","正赛发车顺位",0,"手动指定|按上一节最佳圈"),new Option(3,"Reverse","加赛",0,"常规循环|每轮加赛 · 按最佳圈逆序"),
         new Option(3,"Rolling","暖胎圈 · 房主",0,"关闭 · 静止发车|完整 1 圈 · 双列交错|短暖胎 · 最后赛段|短暖胎 · 第 2 赛段|短暖胎 · 第 3 赛段"),
         new Option(3,"Pace","暖胎圈分段速度",140,50,210,"km/h"),
-        new Option(9,"Drive673","动态轮胎版本",1,0,1),
+        new Option(9,"Drive673","动态轮胎版本",1,0,1),new Option(9,"Drive674","标准物理版本",1,0,1),
         new Option(9,"RollMode","发车节奏",0,"自动|IMSA|WEC|旧版"),
         new Option(9,"RollCustom","自定义暖胎",0,0,1),
         new Option(9,"RollEntry","驶出发车格",140,50,180,"km/h"),
@@ -267,9 +267,13 @@ public partial class RaceSettings {
     public static RaceSettings ReadString(string data){
         var s=new JavaScriptSerializer().Deserialize<RaceSettings>(data);
         if(s==null)throw new InvalidDataException("预设无效。");
-        // Migrate the old default once. Keep explicit Efficient and High modes
-        // and honour a later manual switch back to Balanced.
-        if(s.values!=null&&!s.values.ContainsKey("Drive673")&&s.values.ContainsKey("Fidelity")&&s.values["Fidelity"]==1)s.values["Fidelity"]=3;
+        // Preserve the calibrated Daytona setup. Other groups use native
+        // server tyre response unless explicitly selected again in 6.7.4.
+        if(s.values!=null&&!s.values.ContainsKey("Drive674")&&s.values.ContainsKey("Fidelity")){
+            if(s.trackKey=="rt_daytona-layout_imsa_2026"&&Prototypes.Contains(s.hostModel)){
+                if(!s.values.ContainsKey("Drive673")&&s.values["Fidelity"]==1)s.values["Fidelity"]=3;
+            }else if(s.values["Fidelity"]==3)s.values["Fidelity"]=2;
+        }
         if(s.values!=null&&s.values.ContainsKey("Order")&&s.values["Order"]==2)s.values["Order"]=1;
         if(s.values!=null&&!s.values.ContainsKey("RollMode")&&s.trackKey=="rt_daytona-layout_imsa_2026"
             &&s.values.ContainsKey("Straight")&&(s.values["Straight"]==1||s.values.ContainsKey("Skill")&&s.values["Skill"]==100)&&Prototypes.Contains(s.hostModel))

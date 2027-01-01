@@ -455,7 +455,7 @@ partial class Race : UserControl {
             if(string.IsNullOrEmpty(localHash)||!string.Equals(localHash,remoteHash,StringComparison.OrdinalIgnoreCase))
                 mismatch.Add(CarTitle(m));
         }
-        if(mismatch.Count>0)throw new InvalidOperationException("以下车辆物理版本与房主不一致："+string.Join("、",mismatch.Take(3))+"，请同步同版车辆模组。");
+        if(mismatch.Count>0)throw new InvalidOperationException("以下车辆物理版本与房主不一致："+string.Join("、",mismatch.Take(3))+"，请双方先更新到 6.7.4 或更高版本并重开房，再核对车辆模组版本。");
         checkedDynamic=nonce;
         return true;
     }
@@ -551,12 +551,15 @@ partial class Race : UserControl {
             string msg=CheckCM();
             if(msg!=null){ui.note.Text=msg;WarnOnce(msg);return;}
             if(!invite&&assignedTaken){ui.note.Text="此车型已被另一人占用，请重新分配车辆。";return;}
-            if(invite)CmStart.Launch(CmUrl(true));
+            if(invite){
+                if(RacePackage.Begin(car))RacePackage.Watch();
+                CmStart.Launch(CmUrl(true));
+            }
             else AutoEntry.Launch(car,skin,track,features,laps,host,entryWeather);
             requested=DateTime.UtcNow;noticeUntil=requested.AddSeconds(3);
             launched=true;
             ui.note.Text=invite?"已请求 CM 打开房间。请在邀请窗口选择加入。":"已请求 CM 启动游戏。若未入场，点击「用 CM 查看房间」手动加入。";
-        }catch(Exception e){ui.note.Text="CM 启动失败。"+e.Message;WarnOnce(ui.note.Text);}
+        }catch(Exception e){RacePackage.Recover();launched=true;ui.note.Text="CM 启动失败。"+e.Message;WarnOnce(ui.note.Text);}
     }
     void Post(Action f){if(!test&&!stopping&&!IsDisposed)try{BeginInvoke((Action)delegate{if(!stopping&&!IsDisposed){f();if(Updated!=null)Updated();}});}catch(InvalidOperationException){}}
     int Run(){
@@ -580,7 +583,14 @@ partial class Race : UserControl {
                 if(host&&server.HasExited)throw new Exception("开服失败。请查看 engine 下的 logs 文件夹，确认端口和文件完整。");
                 bool wasRunning=gameRunning;
                 bool running=gameRunning=ObserveGame();
-                if(!test&&wasRunning&&!running)RaceView.End();
+                if(!test&&wasRunning&&!running){
+                    RaceView.End();RacePackage.Recover();
+                    string failed=RacePackage.LastFailure(requested);
+                    if(failed!=null)Post(delegate{
+                        ui.note.Text=failed;ui.noticeUntil=DateTime.UtcNow.AddSeconds(25);
+                        if(ui.Alert!=null)ui.Alert(failed);
+                    });
+                }
                 bool background=BackgroundMode;
                 bool racing=!test&&running&&launched&&verified&&lastReady;
                 long tick=sw.ElapsedMilliseconds;
@@ -821,15 +831,3 @@ partial class Race : UserControl {
         cancel.Dispose();wake.Dispose();
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-

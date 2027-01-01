@@ -17,7 +17,7 @@ public static class CmStart {
                 || string.Equals(info.ProductName, "Content Manager", StringComparison.OrdinalIgnoreCase);
         } catch (Exception) { return false; }
     }
-    static string Resolve() {
+    internal static string Resolve() {
         var cmd = Registry.GetValue(RegKey, "", null) as string ?? "";
         var match = Regex.Match(cmd, @"^\s*(?:""([^""]+\.exe)""|(.+?\.exe))(?=\s|$)", RegexOptions.IgnoreCase);
         var exe = Environment.ExpandEnvironmentVariables(match.Groups[1].Value + match.Groups[2].Value);
@@ -100,5 +100,3 @@ public static class CmStart {
         }
     }
 }
-
-

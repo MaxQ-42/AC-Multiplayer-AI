@@ -54,6 +54,118 @@ internal static class RacePhysicsCompatibility {
             Store(line,ew+24,BitConverter.ToSingle(raw,ew+20)-bias);
         }
     }
+    // AC stores its two lateral distances in track coordinates. The AI planner
+    // uses dot(p - line, UnitY x forward). Confirm the sign against actual
+    // AC_START poses before publishing the server's private lane copy.
+    static readonly Dictionary<string,bool> orientation=new Dictionary<string,bool>();
+    static bool NeedsFlip(byte[] line,int n,string physics){
+        using(var codec=new Codec())using(var data=codec.Read(physics,false))
+        using(var r=new BinaryReader(data)){
+            if(Encoding.ASCII.GetString(r.ReadBytes(8))!="ASRPHY01")return false;
+            int version=r.ReadInt32(),slots=r.ReadInt32();
+            if((version!=8&&version!=9)||slots<4||slots>254)return false;
+            int oldOut=0,newOut=0,samples=0;double oldError=0,newError=0;
+            var x=new float[n];var y=new float[n];var z=new float[n];
+            for(int i=0,p=16;i<n;i++,p+=20){
+                x[i]=BitConverter.ToSingle(line,p);y[i]=BitConverter.ToSingle(line,p+4);z[i]=BitConverter.ToSingle(line,p+8);
+            }
+            for(int k=0;k<slots;k++){
+                double px=r.ReadSingle(),py=r.ReadSingle(),pz=r.ReadSingle();data.Position+=16;
+                int index=-1;double best=25*25;
+                for(int j=0;j<n;j++){
+                    double u=x[j]-px,v=y[j]-py,w=z[j]-pz,d=u*u+v*v+w*w;
+                    if(d<best){index=j;best=d;}
+                }
+                if(index<0||Math.Abs(py-y[index])>3)continue;
+                int after=(index+1)%n,before=(index+n-1)%n,ext=20+20*n+index*72;
+                double dx=x[after]-x[before],dz=z[after]-z[before],d2=dx*dx+dz*dz;
+                if(!(d2>.001&&d2<400))continue;
+                double lateral=((px-x[index])*dz-(pz-z[index])*dx)/Math.Sqrt(d2);
+                double a=BitConverter.ToSingle(line,ext+20),b=BitConverter.ToSingle(line,ext+24);
+                if(!(a>.1&&b>.1&&a<80&&b<80&&Math.Abs(lateral)<23))continue;
+                double current=Math.Max(0,Math.Max(lateral+.9-b,-lateral+.9-a));
+                double flipped=Math.Max(0,Math.Max(lateral+.9-a,-lateral+.9-b));
+                samples++;oldError+=current;newError+=flipped;
+                if(current>.45)oldOut++;if(flipped>.45)newOut++;
+            }
+            // Require multiple independently placed cars, a clear improvement,
+            // and no regression in coverage. Ambiguous grids keep their source.
+            return samples>=4&&samples*4>=slots*3&&oldOut>=2&&newOut*2<oldOut&&oldError>1.5&&newError<oldError*.45;
+        }
+    }
+    // Lane planning and the surface compiler must use the same ribbon.
+    // An old clipped mesh otherwise has holes directly under valid grid lanes.
+    static void AlignSurface(TrackData t,string ac,string physics,byte[] lane,string laneId){
+        string engine=Path.Combine(AppFiles.Root,"engine"),cache=Path.Combine(engine,"physics-cache");
+        string track=Path.Combine(ac,"content","tracks",t.Folder);
+        Directory.CreateDirectory(cache);
+        string source;
+        using(var input=File.OpenRead(physics))source=Digest(input);
+        string key=t.Key+"|"+laneId+"|"+source+"|"+Revision(t,track);
+        string cached;
+        using(var hash=new MemoryStream(Encoding.UTF8.GetBytes(key)))
+            cached=Path.Combine(cache,"grid674-"+Digest(hash).Substring(0,32)+".bin");
+        bool ok=File.Exists(cached);
+        if(ok)try{ok=Capacity(cached)>=2;}catch(IOException){ok=false;}catch(InvalidDataException){ok=false;}
+        if(!ok){
+            string temp=cached+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                var plan=TrackGrid.Inspect(track,t.Layout);
+                if(plan.Trouble!=null||plan.Models.Count==0)throw new InvalidDataException("无法重建发车区路面，请检查赛道模型。");
+                using(var mirror=new Mirror(cache)){
+                    mirror.Prepare(ac,t,plan,new string[0],lane);
+                    ModCatalog.CompilePhysics(t,mirror.Root,new string[0],engine,cache,temp);
+                }
+                using(var codec=new Codec())using(var old=codec.Read(physics,false))
+                using(var fresh=codec.Read(temp,false))using(var merged=new MemoryStream()){
+                    var a=new Table(old);var b=new Table(fresh);
+                    if(BitConverter.ToInt32(old.GetBuffer(),8)!=BitConverter.ToInt32(fresh.GetBuffer(),8)
+                       ||BitConverter.ToInt32(fresh.GetBuffer(),12)<BitConverter.ToInt32(old.GetBuffer(),12))
+                        throw new InvalidDataException("重建路面的发车位少于原布局，请检查赛道版本。");
+                    merged.Write(fresh.GetBuffer(),0,b.Prefix);
+                    merged.Write(old.GetBuffer(),a.Prefix,(int)old.Length-a.Prefix);
+                    codec.Write(temp,merged);
+                    using(var verify=codec.Read(temp,false)){
+                        var records=new Table(verify);
+                        if(records.Cars.Count!=a.Cars.Count||!a.Cars.All(x=>records.Cars.ContainsKey(x.Key)&&records.Cars[x.Key].SequenceEqual(x.Value)))
+                            throw new InvalidDataException("赛道校正后车辆数据不一致。");
+                    }
+                }
+                if(File.Exists(cached))File.Replace(temp,cached,null);else File.Move(temp,cached);
+            }finally{if(File.Exists(temp))File.Delete(temp);}
+        }
+        File.Copy(cached,physics,true);
+    }
+    internal static bool AlignGrid(TrackData t,string physics){
+        string ac=Visibility.GameDir();if(string.IsNullOrEmpty(ac))return false;
+        string src=Path.Combine(t.DirectoryOn(ac),"ai","fast_lane.ai");
+        if(!File.Exists(src)||Banked(t,src))return false;
+        string dst=Path.Combine(AppFiles.Root,"engine","content","tracks",t.Folder,t.Layout,"ai","fast_lane.ai");
+        if(!File.Exists(dst)||new FileInfo(src).Length>96L*1024*1024)return false;
+        byte[] line=File.ReadAllBytes(src);
+        if(line.Length<16||BitConverter.ToInt32(line,0)!=7)return false;
+        int n=BitConverter.ToInt32(line,4);
+        if(n<20||20L+n*92L>line.Length||BitConverter.ToInt32(line,16+n*20)!=n)return false;
+        string key;
+        var asset=new FileInfo(physics);
+        using(var bytes=new MemoryStream(line))key=Digest(bytes)+"|"+asset.Length+"|"+asset.LastWriteTimeUtc.Ticks;
+        bool flip;
+        lock(orientation){
+            if(!orientation.TryGetValue(key,out flip))orientation[key]=flip=NeedsFlip(line,n,physics);
+        }
+        if(flip)for(int i=0,offset=20+n*20+20;i<n;i++,offset+=72){
+            for(int j=0;j<4;j++){
+                byte temp=line[offset+j];line[offset+j]=line[offset+4+j];line[offset+4+j]=temp;
+            }
+        }
+        if(flip)AlignSurface(t,ac,physics,line,key);
+        using(var a=File.OpenRead(dst))using(var b=new MemoryStream(line))if(Digest(a)==Digest(b))return flip;
+        string tmp=dst+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllBytes(tmp,line);File.Replace(tmp,dst,null);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        return flip;
+    }
     internal static bool WriteServerLine(TrackData t,string src,string dst){
         if(!Banked(t,src))return false;
         if(File.Exists(dst))using(var stream=File.OpenRead(dst))if(Digest(stream)==CorrectedHash)return true;
@@ -223,7 +335,7 @@ internal static class RacePhysicsCompatibility {
                 }
             }else files.Add(dest);
         }
-        public void Prepare(string ac,TrackData t,TrackGrid.Plan plan,string[] cars){
+        public void Prepare(string ac,TrackData t,TrackGrid.Plan plan,string[] cars,byte[] corrected=null){
             string track=Path.Combine("content","tracks",t.Folder);
             string src=Path.Combine(ac,track),ini=TrackGrid.Ini(t.Layout);
             var list=new StringBuilder();int index=0;
@@ -235,7 +347,8 @@ internal static class RacePhysicsCompatibility {
             Link(null,Path.Combine(track,ini),Encoding.UTF8.GetBytes(list.ToString()));
             foreach(string f in new[]{@"data\surfaces.ini",@"ai\fast_lane.ai",@"ai\pit_lane.ai"}){
                 if(f.EndsWith("pit_lane.ai")&&!File.Exists(Path.Combine(src,t.Layout,f)))continue;
-                string name=Path.Combine(track,t.Layout,f);Link(Path.Combine(ac,name),name);
+                string name=Path.Combine(track,t.Layout,f);
+                Link(Path.Combine(ac,name),name,f.EndsWith("fast_lane.ai",StringComparison.OrdinalIgnoreCase)?corrected:null);
             }
             foreach(string car in cars){
                 if(!ModCatalog.ValidFolderId(car))throw new InvalidDataException("车辆目录无效。");

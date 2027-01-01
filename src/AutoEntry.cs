@@ -83,12 +83,14 @@ public static class AutoEntry{
         Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,Guid.NewGuid().ToString("N")+".ini");
         File.WriteAllText(path,config,new UTF8Encoding(false));last=path;
-        try{RaceView.Start();CmStart.LaunchFile(path,host);}
-        catch{Clear();throw;}
+        try{
+            bool temporary=RacePackage.Begin(model);
+            if(temporary)RacePackage.Watch();
+            RaceView.Start();CmStart.LaunchFile(path,host);
+        }
+        catch{Clear();RacePackage.Recover();throw;}
         System.Threading.Tasks.Task.Delay(90000).ContinueWith(_=>{
             if(Interlocked.CompareExchange(ref last,null,path)==path){try{File.Delete(path);}catch{} if(!ControlRoom.Game)RaceView.End();}
         },System.Threading.Tasks.TaskScheduler.Default);
     }
 }
-
-

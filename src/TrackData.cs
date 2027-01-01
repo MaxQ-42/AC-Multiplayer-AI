@@ -111,6 +111,7 @@ public sealed class TrackData{
                 if(!File.Exists(target)||new FileInfo(target).Length!=new FileInfo(Physics).Length||File.GetLastWriteTimeUtc(target)!=File.GetLastWriteTimeUtc(Physics))
                     File.Copy(Physics,target,true);
             }else throw new InvalidDataException("缺少 "+FullName+" 的 AI 碰撞数据。");
+            if(RacePhysicsCompatibility.AlignGrid(this,target)&&progress!=null)progress("已按实际发车格校正 "+FullName+" 的 AI 左右边界。");
         }
         if(Special){
             int start=ini.IndexOf("[RACE]"),end=ini.IndexOf("[DYNAMIC_TRACK]");

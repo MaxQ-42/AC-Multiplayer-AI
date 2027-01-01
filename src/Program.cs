@@ -10,11 +10,11 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("神力科莎多人AI联机")]
 [assembly:AssemblyProduct("神力科莎多人AI联机")]
-[assembly:AssemblyVersion("6.7.3.0")]
-[assembly:AssemblyFileVersion("6.7.3.0")]
+[assembly:AssemblyVersion("6.7.4.0")]
+[assembly:AssemblyFileVersion("6.7.4.0")]
 internal static class AppFiles {
     internal const string Name="神力科莎多人AI联机";
-    internal const string Version="6.7.3";
+    internal const string Version="6.7.4";
     internal static bool PreviewMode{get;set;}
 #if QA && CLIENTPACK
     public static readonly bool HostPackage=false;
@@ -46,6 +46,7 @@ static class Program {
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
     [STAThread]static int Main(string[] args){
+        if(args.Length==1&&args[0]=="--watch-loose-car")return RacePackage.MonitorGame();
         bool test=args.Contains("--pair-test"),prepare=args.Contains("--prepare"),qa=args.Contains("--preview");
         try{
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.AddMessageFilter(new WheelRouter());
@@ -89,7 +90,7 @@ static class Program {
                     MessageBox.Show("联机组件未通过检查。请重新运行朋友发来的安装包修复，个人设置会保留。\r\n"+ex.Message,AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return 2;
                 }
-                if(!ControlRoom.Game)RaceView.End();
+                if(!ControlRoom.Game){RacePackage.Recover();RaceView.End();}
                 try{Application.Run(new Dashboard(false));}finally{RaceView.End();}return 0;
             }
         }catch(Exception e){
