@@ -1,0 +1,24 @@
+# Never commit private pairing files, server runtime bundles, binaries, or personal logs
+pair.txt
+nodes.txt
+installed.id
+*.exe
+*.dll
+*.zip
+*.bin
+*.pdb
+*.log
+*.old
+*.new
+联机数据/
+车手数据/
+发给朋友/
+release-*/
+build-*/
+ui/
+obj/
+bin/
+.vs/
+*.user
+window-*.txt
+验证失败.txt

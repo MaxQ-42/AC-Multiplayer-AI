@@ -1,0 +1,33 @@
+# 多 Agent 协作与架构同步规范（COLLABORATION.md）
+
+本文档用于规范本仓库（`MaxQ-42/AC-Multiplayer-AI`）在多 AI 助手（**GPT / Codex** 与 **Antigravity**）并行/接力开发时的模块边界、版本主干与验收基线，防止出现版本分叉与互相覆盖。
+
+## 1. 当前版本基线
+
+- **统一主干版本**：`v6.3`
+- **融合来源**：
+  - Codex `6.2`：双端合一安装包（`Setup.cs`）、`HealthDialog` + `NetworkDialog`、全站深色滚动条（`DarkScroll.cs` / `CourseRail.cs`）、`VideoSettings.cs`、原生下拉框美化。
+  - Antigravity `5.5 / 5.6 / 6.3`：高清重绘左上角 Logo、精简右上角三图标按钮、单页滚轮逐车设置（`OpponentList`）、全本机官方/Mod 车辆与赛道扫描 + `data.acd` 解析 + 按需物理烘焙（`ModCatalog.cs`）、自定义比赛组别与搜索弹窗（`CustomGroups.cs`）、`NJ7` + `META7?` 动态 Mod 房校验、零成本多源在线热更新（`Updater.cs`）。
+
+## 2. 关键不变量（修改代码时务必保持）
+
+1. **滚动条与下拉框规范**
+   - 新增下拉框统一使用 `Theme.Drop(...)`，自动接入 `DarkScroll.Drop`。
+   - 新增可滚动面板调用 `DarkScroll.Panel(panel)`；新增 `ListBox` / `TextBox` 调用 `DarkScroll.Attach(ctrl)`。
+2. **逐车设置体验**
+   - 保持 `OpponentList` 单页滚轮浏览（全部最多 20 辆 AI），不再引入分页按钮。
+3. **内置校验与 Mod 扫描解耦**
+   - `LocalContent.cs` 负责内置精选 6 组与官方内容清单校验（仅针对 `builtIn` / 非 `LocalMod`）。
+   - `ModCatalog.cs` 负责全本机 AC 车辆与赛道扫描、`data.acd` 特征提取以及 `AssettoServer --prepare-race-physics` 按需烘焙（输出目录固定在 `联机数据/engine/physics-cache/`）。
+4. **安装包与在线热更新双兼容**
+   - `Setup.cs` 必须同时支持完整嵌入包（`HasPayload == true`）与 GitHub Releases 发布的轻量在线更新壳（`HasPayload == false`）。
+   - 升级迁移需保留 `profiles/custom-groups.json` 与 `tools/update-sources.json`。
+5. **公开仓库安全边界**
+   - 严禁提交 `pair.txt`、`nodes.txt`、`bundle.zip`、`联机数据/` 及 200+ MB 私人完整安装包。
+   - Releases 仅发布轻量壳 `ACMultiplayerAI-<ver>.exe` 与 `manifest.json`。
+
+## 3. 提交前必跑验收
+
+1. 编译 QA 预览包并运行 `--preview`：确认 `roster.txt`（1512 组车阵）、`wheel.txt`（1014 项滚轮）、`CourseRail.TestInput()` 与全部截图通过。
+2. 编译正式包后运行 `VerifyDark` 深色滚动条验收（下拉列表、短列表、画质弹窗、联机检查、窄屏滚动）。
+3. 使用 `scripts/release-update.ps1` 构建轻量更新壳与 `manifest.json`，核对无私人配对文件后同步 GitHub 与本地桌面快捷方式。
