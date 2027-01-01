@@ -137,6 +137,7 @@ public static class Updater {
             if(!ValidUrl(url)){lastErr=new InvalidDataException("仅支持 HTTPS 更新源："+url);continue;}
             try{
                 var req=(HttpWebRequest)WebRequest.Create(url);
+                req.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
                 if(req.RequestUri.Host=="127.0.0.1"||req.RequestUri.Host=="10.126.126.1")req.Proxy=null;
                 req.UserAgent="ACMultiplayerAI/"+AppFiles.Version;
                 req.Timeout=6000;req.ReadWriteTimeout=6000;
@@ -167,6 +168,7 @@ public static class Updater {
             try{
                 if(File.Exists(staged))File.Delete(staged);
                 var req=(HttpWebRequest)WebRequest.Create(url);
+                req.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
                 if(req.RequestUri.Host=="127.0.0.1"||req.RequestUri.Host=="10.126.126.1")req.Proxy=null;
                 req.UserAgent="ACMultiplayerAI/"+AppFiles.Version;
                 req.Timeout=8000;req.ReadWriteTimeout=15000;req.AllowAutoRedirect=true;
