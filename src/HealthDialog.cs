@@ -50,9 +50,25 @@ internal sealed class HealthDialog:Form {
         Shown+=(o,e)=>Scan();
         KeyPreview=true;KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape)Close();};
     }
+    async void RepairNetwork(){
+        if(active||!refresh.Enabled)return;
+        action.Enabled=refresh.Enabled=go.Enabled=false;
+        try{
+            var status=new Progress<string>(msg=>{if(!IsDisposed&&!Disposing)summary.Text=msg;});
+            await Task.Run(()=>{
+                NetworkRuntime.Ensure(AppFiles.Root,msg=>((IProgress<string>)status).Report(msg));
+                NetworkRuntime.Probe(AppFiles.Root);
+            });
+        }catch(Exception ex){
+            if(!IsDisposed&&!Disposing)MessageBox.Show(this,ex.Message,"联机组件修复",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }finally{
+            if(!IsDisposed&&!Disposing){refresh.Enabled=true;Scan();}
+        }
+    }
     void DoAction(){
         if(focus<0||result==null)return;
         string target=result[focus].Action;
+        if(target=="repair-net"){RepairNetwork();return;}
         if(target=="game"||target=="cars"||target=="tracks"){
             string basePath=Visibility.GameDir();
             if(string.IsNullOrEmpty(basePath))throw new IOException("未找到游戏文件夹。请通过 Steam 打开游戏的安装目录。");
@@ -142,6 +158,9 @@ internal static class NetworkDialog {
 internal static class HelpProblem {
     internal static string Advice(string message){
         string s=message??"";
+        if(s.Contains("AC_START_"))return "这个布局缺少 AI 正赛所需的连续发车位。请换一个比赛布局，或暂时把 AI 数量调至 0。";
+        if(s.Contains("GRAPHICS_OFFSET"))return "请核对双方车包版本，或先换一辆车。仅修改天气、网络设置或重新安装 DLC 无法修复这条参数。";
+        if(s.Contains("Packet.dll"))return "点「联机检查」里的「修复联机组件」重试。请勿从其他网站下载 DLL，也无需修改系统目录。";
         if(s.Contains("端口")||s.Contains("另一个")||s.Contains("旧版"))return "先在旧窗口关闭房间或断开联机，等端口释放后重试。无需手动做路由器映射。";
         if(s.Contains("Steam"))return "从 Steam 登录自己的账号并启动一次原版游戏。进入多人选座后保持该账号登录。";
         if(s.Contains("涂装")||s.Contains("车辆")||s.Contains("LMP2")||s.Contains("TCR")||s.Contains("车包")||s.Contains("赛道"))return "点「联机检查」查看具体组别。通过 Steam 安装所需 DLC，或用 CM 安装与房主相同版本的车辆和赛道。也可以换到双方都有的赛事。";
@@ -166,5 +185,3 @@ internal static class HelpProblem {
         }
     }
 }
-
-

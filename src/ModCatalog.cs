@@ -957,6 +957,7 @@ public static class ModCatalog {
             .Append(FileStamp(Path.Combine(trFolder,trModels))).Append(',')
             .Append(FileStamp(Path.Combine(trRoot,"data","surfaces.ini"))).Append(',')
             .Append(FileStamp(Path.Combine(trRoot,"ai","fast_lane.ai")));
+        keyBuilder.Append(RacePhysicsCompatibility.Revision(track,trFolder));
         foreach(string m in sorted){
             keyBuilder.Append('|').Append(m).Append(':').Append(CarDataHash(m));
         }
@@ -970,27 +971,35 @@ public static class ModCatalog {
         if(!File.Exists(cached)){
             if(progress!=null)progress("首次使用新赛道/新车辆，正在自动准备 AI 物理数据…");
             string tmp=cached+"."+Guid.NewGuid().ToString("N").Substring(0,6)+".tmp";
-            var argList=new List<string>{"--prepare-race-physics","--ac-root","\""+ac+"\"","--track",track.Folder};
-            if(track.Layout.Length>0){argList.Add("--track-config");argList.Add(track.Layout);}
-            argList.Add("--cars");argList.Add("\""+string.Join(";",sorted)+"\"");
-            argList.Add("--physics-output");argList.Add("\""+tmp+"\"");
-            var psi=new ProcessStartInfo(Path.Combine(engineDir,"AssettoServer.exe"),string.Join(" ",argList)){
-                WorkingDirectory=cacheDir,UseShellExecute=false,CreateNoWindow=true,
-                RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
-            };
-            using(var p=Process.Start(psi)){
-                var outTask=p.StandardOutput.ReadToEndAsync();
-                var errTask=p.StandardError.ReadToEndAsync();
-                if(!p.WaitForExit(90000)){try{p.Kill();}catch{}throw new IOException("准备 AI 物理数据超时。此 Mod 赛道可能几何过于复杂或缺少有效 AI 路线。");}
-                if(p.ExitCode!=0||!File.Exists(tmp)){
-                    string err=(errTask.Result+"\n"+outTask.Result).Trim();
-                    string tail=err.Length>220?err.Substring(err.Length-220):err;
-                    try{if(File.Exists(tmp))File.Delete(tmp);}catch{}
-                    throw new IOException("无法为此赛道和车辆生成 AI 物理数据。"+(tail.Length>0?"\n"+tail:""));
-                }
+            try{
+                RacePhysicsCompatibility.Prepare(track,sorted,ac,tmp,progress,
+                    (input,cars)=>CompilePhysics(track,input,cars,engineDir,cacheDir,tmp));
+                try{File.Move(tmp,cached);}catch(IOException){if(!File.Exists(cached))throw;}
+            }finally{
+                try{if(File.Exists(tmp))File.Delete(tmp);}catch(IOException){}
             }
-            if(File.Exists(cached))File.Replace(tmp,cached,null);else File.Move(tmp,cached);
         }
         CopyIfChanged(cached,targetPath);
+    }
+    static void CompilePhysics(TrackData track,string ac,string[] sorted,string engineDir,string cacheDir,string tmp){
+        // A single separator requests a track-only build. An empty argument is rejected.
+        var argList=new List<string>{"--prepare-race-physics","--ac-root","\""+ac+"\"","--track",track.Folder};
+        if(track.Layout.Length>0){argList.Add("--track-config");argList.Add(track.Layout);}
+        argList.Add("--cars");argList.Add("\""+(sorted.Length==0?";":string.Join(";",sorted))+"\"");
+        argList.Add("--physics-output");argList.Add("\""+tmp+"\"");
+        var psi=new ProcessStartInfo(Path.Combine(engineDir,"AssettoServer.exe"),string.Join(" ",argList)){
+            WorkingDirectory=cacheDir,UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+        };
+        using(var p=Process.Start(psi)){
+            var outTask=p.StandardOutput.ReadToEndAsync();
+            var errTask=p.StandardError.ReadToEndAsync();
+            if(!p.WaitForExit(90000)){try{p.Kill();}catch{}throw new IOException("准备 AI 物理数据超时。此 Mod 赛道可能几何过于复杂或缺少有效 AI 路线。");}
+            if(p.ExitCode!=0||!File.Exists(tmp)){
+                string err=(errTask.Result+"\n"+outTask.Result).Trim();
+                throw new IOException(RacePhysicsCompatibility.Reason(err));
+            }
+            outTask.Wait();errTask.Wait();
+        }
     }
 }

@@ -15,7 +15,7 @@ using Microsoft.Win32;
 using System.Text.RegularExpressions;
 
 internal static class Setup {
-    internal static string VersionText {get{return typeof(Program).Assembly.GetName().Version.ToString(2);}}
+    internal static string VersionText {get{return AppFiles.Version;}}
     internal static string FileName {get{return AppFiles.Name+".exe";}}
     internal static string Distribution {get{return AppFiles.Name+"-双端一键安装-"+VersionText+".exe";}}
     internal const string NetPage="https://dotnet.microsoft.com/zh-cn/download/dotnet-framework/net48";
@@ -175,6 +175,7 @@ internal static class Setup {
         Directory.CreateDirectory(root);
         report(4,"检查当前版本和可用磁盘空间");
         string old=Active(root);
+        string previous=old??OldShortcut(desktop,root);
         string target=null;
         if(old!=null&&SameRelease(old)&&Healthy(Path.Combine(old,"联机数据"))){
             target=old;
@@ -183,7 +184,6 @@ internal static class Setup {
         if(target==null){
             var drive=new DriveInfo(Path.GetPathRoot(root));
             if(drive.AvailableFreeSpace<950L*1024*1024)throw new IOException("安装位置剩余空间不足，请至少留出 950 MB 后重试。");
-            string previous=old??OldShortcut(desktop,root);
             string key="v"+typeof(Program).Assembly.GetName().Version+"-"+Guid.NewGuid().ToString("N").Substring(0,10);
             target=Inside(root,key);
             var staging=target+".stage";if(Directory.Exists(staging)||Directory.Exists(target))throw new IOException("安装路径冲突，请重试。");
@@ -198,8 +198,15 @@ internal static class Setup {
             File.WriteAllText(Path.Combine(staging,"installed.id"),Channel);
             Directory.Move(staging,target);
         }
-        report(70,"匹配本机 AC 的车辆和赛道");
         var installed=Path.Combine(target,"联机数据");
+        // Keep the garage usable when offline. The health dialog offers retry,
+        // and Race.Begin performs a mandatory preflight before launching either tool.
+        try{
+            NetworkRuntime.Ensure(installed,msg=>report(67,msg),null,
+                previous==null?null:Path.Combine(previous,"联机数据"));
+        }catch(IOException){report(68,"联机组件待修复，请查看安装后的联机检查");}
+         catch(UnauthorizedAccessException){report(68,"请检查联机目录的写入权限");}
+        report(70,"匹配本机 AC 的车辆和赛道");
         try{LocalContent.Sync(installed,Visibility.GameDir(),null,null,true,(i)=>report(70+i/5,"核对本机车辆和赛道   "+i+"%"));}
         catch(Exception e){File.WriteAllText(Path.Combine(installed,"同步提示.txt"),e.Message);}
         report(93,"保存安装记录");
@@ -219,10 +226,11 @@ internal static class Setup {
     internal static void PrepareHere(){
         var root=AppFiles.Root;
         if(Directory.Exists(root)){
-            if(!IsInstalled())throw new IOException("该文件夹已有联机数据，请在新的空文件夹中准备。");AppFiles.Verify(root);return;
+            if(!IsInstalled())throw new IOException("该文件夹已有联机数据，请在新的空文件夹中准备。");AppFiles.Verify(root);NetworkRuntime.Ensure(root,msg=>{});return;
         }
         var stage=root+"."+Guid.NewGuid().ToString("N")+".stage";
         Extract(stage,(i,msg)=>{});
+        NetworkRuntime.Ensure(stage,msg=>{});
         LocalContent.Sync(stage,Visibility.GameDir(),null,null,true,null);
         Directory.Move(stage,root);
         File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"installed.id"),Channel);
@@ -329,4 +337,3 @@ internal sealed class InstallPanel:Form {
         description.Text=text;ratio.Text=percent+"%";fill.Width=508*percent/100;
     }
 }
-

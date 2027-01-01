@@ -839,7 +839,20 @@ partial class Dashboard:Form{
             }
         }
     }
-    void WelcomeOrJoin(object sender,EventArgs args){
+    async void WelcomeOrJoin(object sender,EventArgs args){
+        if(Environment.GetCommandLineArgs().Any(x=>x.StartsWith("--updated-from=",StringComparison.Ordinal))&&
+           !NetworkRuntime.Ready(AppFiles.Root)){
+            Notify("更新完成，正在检查并修复联机组件…");
+            try{
+                await Task.Run(()=>NetworkRuntime.AfterUpdate(AppFiles.Root));
+                if(IsDisposed||closing||exitRequested||active||pending)return;
+                Notify("联机组件修复完成，已通过启动检查。");
+            }catch(Exception ex){
+                if(!IsDisposed&&!closing&&!exitRequested&&!active&&!pending)
+                    Problem("在线更新已完成，联机组件修复未完成。\n"+ex.Message);
+                return;
+            }
+        }
         bool joining=UserChoices.Join;
         if(AppFiles.Welcome){
             using(var w=new HealthDialog(true,false,null,null,null)){w.ShowDialog(this);joining=w.Join;}
@@ -1495,17 +1508,3 @@ partial class Dashboard:Form{
     }
 #endif
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-

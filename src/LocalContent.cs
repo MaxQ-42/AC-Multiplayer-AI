@@ -155,7 +155,11 @@ internal static class Health {
         string conflict=active?"":Ports();
         bool online=NetworkInterface.GetIsNetworkAvailable();
         bool paired=File.Exists(Path.Combine(AppFiles.Root,"tools","pair.txt"))&&File.Exists(Path.Combine(AppFiles.Root,"tools","easytier-core.exe"));
-        result.Add(new Item("联机网络",!paired?2:!online||conflict!=""?1:0,!paired?"组件缺失":!online?"未检测到联网网卡":conflict!=""?"检测到端口占用":active?"会话运行中":"配对已就绪，端口可用",
+        string issue=NetworkRuntime.Problem(AppFiles.Root);
+        if(issue!=null){
+            bool canFix=issue.Contains("Packet.dll")&&!active;
+            result.Add(new Item("联机网络",2,"联机组件需要修复",issue+"\r\n仅在联机程序内验证 EasyTier 配套文件，不改系统或游戏。",canFix?"修复联机组件":"",canFix?"repair-net":""));
+        }else result.Add(new Item("联机网络",!paired?2:!online||conflict!=""?1:0,!paired?"组件缺失":!online?"未检测到联网网卡":conflict!=""?"检测到端口占用":active?"会话运行中":"配对已就绪，端口可用",
             (!paired?"请重新双击同一份安装包修复。":!online?"请连接网络。":conflict!=""?"占用 "+conflict+"。请先关闭旧版房间和重复运行的联机程序。":"默认优先直连，必要时允许中转。实际连通性以进入房间后的延迟和丢包为准。")+"\r\n双方使用同一个私发包，一人开房，其他人点「加入朋友」。无需填写 IP。"));
         if(!ac)return result;
         var report=LocalContent.Sync(AppFiles.Root,game,null,null,!active,null);
@@ -190,4 +194,3 @@ internal static class Health {
         return result;
     }
 }
-

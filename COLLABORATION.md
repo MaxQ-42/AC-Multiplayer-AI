@@ -4,13 +4,14 @@
 
 ## 1. 当前版本基线
 
-- **统一主干版本**：`v6.6`
+- **统一主干版本**：`v6.6.1`
 - **演进历程**：
   - Codex `6.2`：双端合一安装包（`Setup.cs`）、`HealthDialog` + `NetworkDialog`、全站深色滚动条（`DarkScroll.cs` / `CourseRail.cs`）、`VideoSettings.cs`、原生下拉框美化。
   - Antigravity + Codex `6.3`：融合单页滚轮逐车设置（`OpponentList`）、Mod 自动扫描与按需烘焙（`ModCatalog.cs`）、`NJ7` + `META7?` 校验与零成本在线热更新（`Updater.cs`），并经 Codex `gpt-6.3-astra` 联合复核闭环修复。
   - Antigravity `6.4`：深度参考 Content Manager 重构三栏选车（真实品牌徽标/国家/Tag/系列/年份/参数矩阵）与三栏选赛道（国家/Tag/年份/类别），新增自由混组一键「另存为新组别」与 CM 级自定义赛季组别管理器。
   - Antigravity `6.5`：离线矢量国旗（`Flags.cs`）+ 指标卡片（`MetricCard`）与图形化精简、点击车辆大图直达 CM 车库、标题栏常驻「更新」入口与极简 `UpdateDialog`、弹窗二次点击自动收起、`ProfileSync` 全组别本地持久双向镜像与自动保存、记忆上次退出前的组别/页签/窗口状态。
   - Antigravity `6.6`：本机车库/赛道二进制目录指纹缓存与多核并行冷扫（启动提速 18.7×）、赛中/后台低占用 Eco Mode（释放 GDI+ 缓存 + 工作集收缩 + 仅 UI `BelowNormal` + 零字符串分配管道吞吐）及全新 CM 兄弟风透明底红白竞速互锁图标。
+  - Codex `6.6.1` 修复 EasyTier 2.7.2 的 Packet.dll 缺失、Daytona IMSA 发车位和 YZD LMP2 物理数据生成。发布前验证旧版在线更新、缺失组件恢复、首次生成和缓存复用。
 
 ## 2. 关键不变量（修改代码时务必保持）
 

@@ -10,11 +10,11 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("神力科莎多人AI联机")]
 [assembly:AssemblyProduct("神力科莎多人AI联机")]
-[assembly:AssemblyVersion("6.6.0.0")]
-[assembly:AssemblyFileVersion("6.6.0.0")]
+[assembly:AssemblyVersion("6.6.1.0")]
+[assembly:AssemblyFileVersion("6.6.1.0")]
 internal static class AppFiles {
     internal const string Name="神力科莎多人AI联机";
-    internal const string Version="6.6";
+    internal const string Version="6.6.1";
     internal static bool PreviewMode{get;set;}
 #if QA && CLIENTPACK
     public static readonly bool HostPackage=false;
@@ -22,7 +22,11 @@ internal static class AppFiles {
     public static readonly bool HostPackage=true;
 #endif
     internal static readonly string Root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,HostPackage?"联机数据":"车手数据");
-    internal static Stream Resource(string id){return typeof(Program).Assembly.GetManifestResourceStream(id);}
+    internal static Stream Resource(string id){
+        var asm=typeof(Program).Assembly;
+        var stream=asm.GetManifestResourceStream(id);
+        return stream??(id=="payload"?asm.GetManifestResourceStream("bundle.zip"):null);
+    }
     internal static void Verify(string dir){
         string[] files={"tools/pair.txt","tools/cars.txt","tools/easytier-core.exe","tools/easytier-cli.exe","tools/nodes.txt","tools/tcr-checks.txt","tools/lmp2-checks.txt","tools/tracks.txt"};
         if(HostPackage)files=files.Concat(new[]{"engine/AssettoServer.exe","房主手动挡.cmpreset"}).ToArray();
@@ -94,15 +98,3 @@ static class Program {
         }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-

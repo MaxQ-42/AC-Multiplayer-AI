@@ -8,7 +8,14 @@
 
 ---
 
-## 核心特性（v6.6）
+## v6.6.1 开房和联机修复
+
+- 6.5 和 6.6 在顶部点 **更新 → 一键更新并重启**。6.4 在 **设置与分享 → 在线更新** 中点 **立即检查更新**，再点 **下载并更新重启**。
+- 重启后若 EasyTier 缺少 `Packet.dll`，程序会从 EasyTier 2.7.2 的固定版本获取并校验组件，在本程序目录中安装，再测试两项联机工具能否启动。下载失败时可在 **联机检查 → 联机网络 → 修复联机组件** 重试。不会修改系统目录或安装驱动。
+- 房主端兼容已验证的 Daytona IMSA 2026 发车位和四款 YZD Oreca 07。AI 物理数据在本机生成，保留原赛道和车辆文件。双方仍需安装同版本的赛道和车包。
+- 首次安装请使用房主私发的完整安装包。GitHub 上的更新程序用于升级已有安装。
+
+## 核心特性（v6.6.1）
 
 ### 1. 极速启动与赛中极低资源占用（Eco Mode）
 - **近 20 倍极速启动**：内置本机车库与赛道二进制元数据缓存（`cars-v66.bin` / `tracks-v66.bin`，按 AC 目录指纹自动增量失效）+ 多核并行冷扫，630 辆车 + 345 赛道布局加载从 ~3.1 秒降至日常 **~64 ms**（整体初始化 **~167 ms**）；优化涂装快速解析与车库/赛道搜索防抖。
@@ -77,6 +84,8 @@
 │   ├── RaceSettings.cs       # 比赛参数模型与 ProfileSync 本地持久双向镜像
 │   ├── Quick.cs              # 顶部/底部快捷弹窗（支持二次点击自动收起）
 │   ├── RosterEditor.cs       # 逐车设置单页滚轮列表（OpponentList）
+│   ├── RacePhysicsCompatibility.cs  # 发车位和 LMP2 数据兼容
+│   ├── NetworkRuntime.cs     # 联机组件校验、修复和启动检查
 │   ├── Updater.cs            # 多源在线更新引擎与 UpdateDialog
 │   ├── Setup.cs              # 双端一键安装、升级迁移与兼容轻量更新壳
 │   ├── DarkScroll.cs         # 全站深色滚动条与下拉菜单皮肤
@@ -94,28 +103,17 @@
 
 ---
 
-## 从源码构建轻量更新壳
+## 从源码构建轻量更新程序
 
-在 64 位 Windows 上使用内置 .NET Framework 4.8 编译器即可直接构建，无需安装 Visual Studio：
+在 64 位 Windows 上使用 .NET Framework 4.8 编译器，从仓库根目录运行以下命令。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\release-update.ps1 `
-  -Version "6.3" `
-  -BaseUrl "https://github.com/MaxQ-42/AC-Multiplayer-AI/releases/download/v6.3" `
-  -Notes "v6.3 升级说明"
+  -Version "6.6.1" -OutDir ".\release-v6.6.1" `
+  -Notes "修复联机组件和 Daytona IMSA、LMP2 开房问题"
 ```
 
-构建产物位于 `release-v6.3/`：
-- `ACMultiplayerAI-6.3.exe`（轻量通用更新壳，约 560 KB，不含任何私人配对文件）
-- `manifest.json`（含版本号、SHA-256 校验值、文件大小与多源下载列表）
-
-使用 `gh` CLI 一键发布到 GitHub Releases：
-
-```powershell
-gh release create v6.3 .\release-v6.3\ACMultiplayerAI-6.3.exe .\release-v6.3\manifest.json `
-  --title "v6.3 双端合一 · 自由Mod车库与在线热更新" `
-  --notes-file .\RELEASE_NOTES.md
-```
+`release-v6.6.1/` 中的 `ACMultiplayerAI-6.6.1.exe` 和 `manifest.json` 是在线更新所需的两个文件。清单包含版本、文件大小、SHA-256 和下载地址。
 
 ---
 

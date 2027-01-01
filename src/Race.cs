@@ -267,6 +267,7 @@ partial class Race : UserControl {
         Post(()=>{ui.note.Text="组网进程中断，正在恢复连接   "+retries+" / 2";});
         if(cancel.WaitOne(retries*900)||stopping)throw new OperationCanceledException();
         if(!test)global::Setup.VerifyFast();
+        if(!NetworkRuntime.Ready(root))PrepareNetwork();
         var fresh=Spawn(data,"easytier-core.exe",launchNetwork,PairLines());
         lock(gate){
             var old=net;net=fresh;old.Dispose();
@@ -276,6 +277,13 @@ partial class Race : UserControl {
         string[] pair=File.ReadAllLines(Path.Combine(data,"pair.txt"));
         if(pair.Length!=2||!Regex.IsMatch(pair[0],"^NJ-[0-9a-f]{32}$")||!Regex.IsMatch(pair[1],"^Race[0-9A-F]{64}$"))throw new Exception("配对信息不完整，请重新运行同一安装包修复。");
         return pair;
+    }
+    void PrepareNetwork(){
+        NetworkRuntime.Ensure(root,msg=>{
+            if(stopping||cancel.WaitOne(0))throw new OperationCanceledException();
+            if(!test)Post(()=>{ui.network.Text="正在修复联机组件";ui.note.Text=msg;});
+        });
+        if(stopping||cancel.WaitOne(0))throw new OperationCanceledException();
     }
     void Begin(){
         var pair=PairLines();
@@ -296,7 +304,10 @@ partial class Race : UserControl {
         args+=host?" -l udp:24851 --hostname AC_HOST -i 10.126.126.1 --tcp-whitelist 18621 19621 18622 --udp-whitelist 19621":
               " -l udp:24852 --hostname AC_DRIVER --dhcp 10.126.126.0/24 --tcp-whitelist 0 --udp-whitelist 0 --port-forward tcp://"+ip+":18621/10.126.126.1:18621 tcp://"+ip+":18622/10.126.126.1:18622 tcp://"+ip+":19621/10.126.126.1:19621 udp://"+ip+":19621/10.126.126.1:19621";
         launchNetwork=args;
-        if(!host||humans!=1)net=Spawn(data,"easytier-core.exe",args,pair);
+        if(!host||humans!=1){
+            PrepareNetwork();
+            net=Spawn(data,"easytier-core.exe",args,pair);
+        }
         if(host)Setup(plan);
         if(host)server=Spawn(engine,"AssettoServer.exe","--preset "+GroupStore.PresetFolderFor(selected)+" --shutdown-file "+stopFile,null);
     }
@@ -309,6 +320,7 @@ partial class Race : UserControl {
         public int path_latency_lat_first{get;set;}
     }
     T[] QueryCore<T>(string command){
+        if(!File.Exists(Path.Combine(data,"Packet.dll")))throw new IOException("联机组件 Packet.dll 已被移除，请在联机检查中修复。");
         var s=new ProcessStartInfo(Path.Combine(data,"easytier-cli.exe"),"-p 127.0.0.1:"+rpc+" -o json "+command){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=data,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8};
         using(var c=Process.Start(s)){
             var output=c.StandardOutput.ReadToEndAsync();c.StandardError.ReadToEndAsync();
@@ -796,14 +808,3 @@ partial class Race : UserControl {
         cancel.Dispose();wake.Dispose();
     }
 }
-
-
-
-
-
-
-
-
-
-
-
