@@ -126,7 +126,7 @@ partial class Dashboard:Form{
             cars[1].Position=settings.Course.Special?"":invite.Checked?"—":"P"+settings.HumanSlot(seatIndex).ToString("00");
         }
         UpdateRollCaption();
-        circuit.Set(settings.Course);
+        circuit.SetEvent(settings.Course,Id,settings["Season"]);
         timeLabel.Text=settings["Hour"].ToString("00")+":"+settings["Minute"].ToString("00");
         weather.Text=settings.Label("Weather").Split(' ')[0];
         UpdateClockCaption();
@@ -148,15 +148,17 @@ partial class Dashboard:Form{
     void ChooseTrack(){
         using(var d=new CourseDialog(settings.Course,Id,settings.humanCount)){
             if(d.ShowDialog(this)!=DialogResult.OK)return;
-            var t=d.Selected;if(t.Key==settings.trackKey)return;
+            var t=d.Selected;if(t.Key==settings.trackKey&&d.Session==null)return;
             int old=settings.aiCount,oldHumans=settings.humanCount;
             if(t.Special&&!settings.Course.Special)rememberAI=old;
             bool restore=settings.Course.Special&&!t.Special&&rememberAI>=0;
             settings.SetTrack(t);if(restore){settings.ResizeGrid(Math.Min(rememberAI,settings.AILimit));rememberAI=-1;}
+            if(d.Session!=null)d.Session.Apply(settings,d.Sprint);
             dirty=true;RefreshForm();
             if(oldHumans>settings.humanCount)Notify("已按布局容量调整为 "+settings.humanCount+" 位真人和 "+settings.aiCount+" 辆 AI。");
             else if(t.Special)Notify("此布局使用自由练习，不生成 AI。");
             else if(old>settings.aiCount)Notify("按当前赛道车位，AI 数量已调整为 "+settings.aiCount+" 辆。");
+            else if(d.Session!=null)Notify(d.Session.Code+"  "+d.Session.Title+(d.Sprint?" · 冲刺赛":" · 正赛")+"  "+settings["Hour"]+":00  ·  "+settings["Laps"]+" 圈");
             else if(Id==F3Pack.GroupId){
                 var stop=F3Pack.FindStop(t.Key);
                 if(stop!=null)Notify("FIA F3 "+stop.Code+" "+stop.Title+" · 推荐冲刺赛 "+stop.SprintLaps+" 圈 / 主赛 "+stop.FeatureLaps+" 圈");
@@ -173,6 +175,7 @@ partial class Dashboard:Form{
         if(opt.key=="Zone")zoneCaption=caption;
         if(opt.choices!=null){
             var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
+            if(opt.key=="Fidelity")tooltip.SetToolTip(combo,"高精度 · 动态轮胎使用高精度接地检测，模拟轮胎侧向响应、油门过渡、跟车尾流减阻与载荷转移。只影响服务器 AI。主机负载高时可选均衡，重新开房生效。");
             if(opt.key=="Straight")tooltip.SetToolTip(combo,"戴通纳 2026 的 Oreca 07 根据坡度和弯道半径预判，直道由动力及阻力决定，不套用个人尾流圈速度。其他组合按允许跑满极速处理。");
             if(opt.key=="Rolling")tooltip.SetToolTip(combo,"按当前布局计时门定位，最后赛段或第 2、3 赛段起步。收队后双列交错。短暖胎需 AI 和支持定位的 CSP，默认末段 60 km/h，不占正赛圈数。后视镜下方显示五灯，右侧提示车道。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
             if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
@@ -860,7 +863,9 @@ partial class Dashboard:Form{
     }
     void ResetRace(){
         if(MessageBox.Show(this,"恢复本场默认值？点击保存后才会写入。","恢复默认",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-        var t=settings.Course;settings=RaceSettings.Defaults(Id);settings.SetTrack(t);dirty=true;RefreshForm();
+        var t=settings.Course;settings=RaceSettings.Defaults(Id);settings.SetTrack(t);
+        if(Id==F1Calendar.GroupId){var round=F1Calendar.Find(t.Key);if(round!=null)round.Apply(settings,false);}
+        dirty=true;RefreshForm();
     }
     void LocalPanel(Panel p){
         string[] titles={"本机画质","天气与雾效","预设与本机车图","在线更新与分享"};
@@ -1151,6 +1156,7 @@ partial class Dashboard:Form{
             int last=Array.FindIndex(groupList,g=>string.Equals(g.id,lastId,StringComparison.OrdinalIgnoreCase));
             if(last>=0)venue=last;
         }
+        if(Id==F1Calendar.GroupId&&F1Calendar.AvailableCars().Length==0)venue=0;
         try{settings=RaceSettings.Load(Id);}
         catch(Exception e){
             if(preview)throw;
@@ -1514,6 +1520,16 @@ partial class Dashboard:Form{
                 ud.StartPosition=FormStartPosition.Manual;ud.Location=new Point(-12000,-12000);ud.Show();Application.DoEvents();
                 using(var shot=new Bitmap(ud.Width,ud.Height)){ud.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"updater.png"));}
                 ud.Close();
+            }
+            if(F1Calendar.AvailableCars().Length>0){
+                venue=Array.FindIndex(groupList,g=>g.id==F1Calendar.GroupId);
+                settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("f1_2027");
+                using(var f1Picker=new CourseDialog(settings.Course,Id,2)){
+                    f1Picker.StartPosition=FormStartPosition.Manual;f1Picker.Location=new Point(-12000,-12000);f1Picker.Show();Application.DoEvents();
+                    WaitPreview(()=>f1Picker.PreviewReady);
+                    using(var shot=new Bitmap(f1Picker.Width,f1Picker.Height)){f1Picker.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tracks_f1_2027.png"));}
+                    f1Picker.Close();
+                }
             }
             using(var f3Picker=new CourseDialog(TrackData.Find(F3Pack.DefaultTrackKey())??TrackData.All[0],F3Pack.GroupId,2)){
                 f3Picker.StartPosition=FormStartPosition.Manual;f3Picker.Location=new Point(-12000,-12000);f3Picker.Show();Application.DoEvents();

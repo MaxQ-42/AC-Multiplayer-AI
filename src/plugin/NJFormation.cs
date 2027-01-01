@@ -41,6 +41,7 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBot
     delegate bool Probe(Vector3 point,out float height,out Vector3 normal,bool physicalOnly);
     Probe? sample;
     bool announced;
+    TyreResponse? tyres;
     public Task StartAsync(CancellationToken token){
         if(physics!=null){
             if(Banking.MatchesCourse()){
@@ -50,11 +51,15 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBot
                     sample=m?.CreateDelegate<Probe>(physics);
                 }catch(Exception ex){Log.Warning(ex,"[AIView] four-wheel road sample unavailable");}
             }
+            try{
+                string flag=Path.Combine(AppContext.BaseDirectory,"formation-662.drive");
+                if(File.Exists(flag)&&File.ReadAllText(flag).Trim()=="1")tyres=new TyreResponse(physics);
+            }catch(Exception ex){Log.Warning(ex,"[Drive] using original tyre response");}
             server.Update+=Output;
         }
         return Task.CompletedTask;
     }
-    public Task StopAsync(CancellationToken token){server.Update-=Output;return Task.CompletedTask;}
+    public Task StopAsync(CancellationToken token){server.Update-=Output;tyres?.Dispose();return Task.CompletedTask;}
     public static byte Wheel(float linear,float radius){
         if(!float.IsFinite(linear)||!float.IsFinite(radius)||radius<.12f||Math.Abs(linear)<.15f)return 100;
         float code=MathF.Log10(1+MathF.Abs(linear)/radius)*20;
@@ -96,6 +101,7 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBot
             active.Clear();
             foreach(var car in manager.EntryCars)
                 if(car.AiControlled)car.GetInitializedStates(active);
+            tyres?.MeasureWake(active,manager);
             foreach(var ai in active){
                 var car=ai.EntryCar;
                 if(!car.AiControlled||physics==null||!physics.TryGetBotState(car.SessionId,out var state))continue;
@@ -120,6 +126,149 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBot
                 }
             }
         }catch(Exception ex){server.Update-=Output;Log.Warning(ex,"[AIView] returning to original race telemetry");}
+    }
+}
+
+
+// Server-side tyre response for the race-bot rigid bodies only. The native
+// planner and suspension still own steering, brakes, friction and collision.
+// No pose or network-packet offsets. Run once per actual suspension step.
+internal sealed class TyreResponse : IDisposable {
+    const System.Reflection.BindingFlags Hidden=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+    readonly BepuPhysics.Simulation sim;
+    readonly System.Collections.IDictionary bodies;
+    readonly Func<object,byte> id;
+    readonly Func<object,bool> bot,held;
+    readonly Func<object,float> mass,accel;
+    readonly Func<object,int> wheels,recovery;
+    readonly Func<object,BepuPhysics.BodyHandle> handle;
+    readonly Func<object,RaceBotPhysicsControl> control;
+    readonly BepuPhysics.DefaultTimestepper step;
+    sealed class Sample {
+        public object? record;
+        public Vector3 velocity,location;
+        public int recovery;
+        public float throttle,dragRelief;
+        public bool ready;
+    }
+    readonly Sample[] pass=Enumerable.Range(0,256).Select(_=>new Sample()).ToArray();
+    static Func<object,T> Read<T>(Type type,string name){
+        var arg=System.Linq.Expressions.Expression.Parameter(typeof(object),"x");
+        var cast=System.Linq.Expressions.Expression.Convert(arg,type);
+        var value=System.Linq.Expressions.Expression.Property(cast,name);
+        return System.Linq.Expressions.Expression.Lambda<Func<object,T>>(value,arg).Compile();
+    }
+    public TyreResponse(RaceBotPhysicsWorld world){
+        sim=(BepuPhysics.Simulation)typeof(RaceBotPhysicsWorld).GetField("_simulation",Hidden)!.GetValue(world)!;
+        bodies=(System.Collections.IDictionary)typeof(RaceBotPhysicsWorld).GetField("_bodies",Hidden)!.GetValue(world)!;
+        var type=bodies.GetType().GetGenericArguments()[1];
+        id=Read<byte>(type,"SessionId");bot=Read<bool>(type,"IsBot");held=Read<bool>(type,"IsHeld");
+        mass=Read<float>(type,"MassKg");accel=Read<float>(type,"LastLongitudinalAcceleration");
+        handle=Read<BepuPhysics.BodyHandle>(type,"Handle");wheels=Read<int>(type,"GroundedWheelCount");
+        recovery=Read<int>(type,"RecoveryCount");control=Read<RaceBotPhysicsControl>(type,"Control");
+        step=(BepuPhysics.DefaultTimestepper)sim.Timestepper;
+        step.BeforeCollisionDetection+=Forces;
+        step.ConstraintsSolved+=Record;
+        Log.Information("[Drive] tyre relaxation and axle load response active");
+    }
+    public void Dispose(){
+        step.BeforeCollisionDetection-=Forces;
+        step.ConstraintsSolved-=Record;
+    }
+    void Fault(Exception ex){Dispose();Log.Warning(ex,"[Drive] restoring stock solver inputs");}
+    // Read momentum after contacts so a crash, restart or human taking a
+    // slot can never reapply an earlier car's lateral speed.
+    void Record(float dt,BepuUtilities.IThreadDispatcher? dispatcher){
+        try{
+            foreach(object obj in bodies.Values){
+                var mem=pass[id(obj)];
+                mem.ready=false;
+                if(!bot(obj)||held(obj)||wheels(obj)<3){mem.throttle=0;continue;}
+                var body=sim.Bodies[handle(obj)];
+                mem.record=obj;mem.velocity=body.Velocity.Linear;
+                mem.location=body.Pose.Position;mem.recovery=recovery(obj);mem.ready=true;
+            }
+        }catch(Exception ex){Fault(ex);}
+    }
+    // Model the isolated-car drag term used by RaceBotVehicleDynamics.
+    // Only the closest aligned wake counts. No adjustment at all when alone.
+    public void MeasureWake(List<AiState> cars,EntryCarManager manager){
+        foreach(var ai in cars){
+            var mem=pass[ai.EntryCar.SessionId];mem.dragRelief=0;
+            if(NJAttack.Attack.FormationActive||!mem.ready||ai.CurrentSpeed<40||
+                ai.EntryCar.RaceVehicleProfile is not {} profile||profile.TopSpeedMs<20||profile.MassKg<100)continue;
+            var p=ai.Status.Position;var v=ai.Status.Velocity;
+            if(v.LengthSquared()<1400||Math.Abs(ai.SteeringAngleRadians)>.04f)continue;
+            var forward=Vector3.Normalize(v);
+            float best=0;
+            void Consider(Vector3 at,Vector3 speed){
+                var diff=at-p;
+                float d=Vector3.Dot(diff,forward);
+                if(d<6||d>=46||Vector3.Dot(speed,forward)<ai.CurrentSpeed-6)return;
+                float side=(diff-d*forward).Length();
+                if(side>=2.1f)return;
+                float cover=(1-side/2.1f)*Math.Clamp((46-d)/37f,0,1);
+                best=Math.Max(best,cover);
+            }
+            foreach(var other in cars)if(other!=ai)Consider(other.Status.Position,other.Status.Velocity);
+            foreach(var other in manager.EntryCars)
+                if(!other.AiControlled&&other.Client?.HasSentFirstUpdate==true&&!other.IsSpectator)
+                    Consider(other.Status.Position,other.Status.Velocity);
+            float top=profile.TopSpeedMs;
+            float drag=profile.PowerKw*820*ai.CurrentSpeed*ai.CurrentSpeed/(profile.MassKg*top*top*top);
+            mem.dragRelief=Math.Min(.8f,drag*.20f*best);
+        }
+    }
+    void Forces(float dt,BepuUtilities.IThreadDispatcher? dispatcher){
+        if(!(dt>0&&dt<=.025f))return;
+        try{
+            foreach(object obj in bodies.Values){
+                if(!bot(obj))continue;
+                var mem=pass[id(obj)];
+                if(!mem.ready||!ReferenceEquals(mem.record,obj)||mem.recovery!=recovery(obj)||held(obj))continue;
+                var cmd=control(obj);
+                if(cmd.Hold||cmd.Stop||cmd.ManualAcceleration.HasValue||cmd.ManualSteering.HasValue||
+                    cmd.ReverseRecovery||cmd.CourseBoundaryErrorMeters>.04f){mem.throttle=0;continue;}
+                var b=sim.Bodies[handle(obj)];
+                if(Vector3.DistanceSquared(mem.location,b.Pose.Position)>1.44f)continue;
+                var fwd=Vector3.Transform(Vector3.UnitZ,b.Pose.Orientation);
+                var up=Vector3.Transform(Vector3.UnitY,b.Pose.Orientation);
+                var right=Vector3.Cross(Vector3.UnitY,fwd);
+                float kg=mass(obj),v=Vector3.Dot(b.Velocity.Linear,fwd),drive=accel(obj);
+                if(!(v>2&&v<135&&up.Y>.72f&&kg>100&&kg<8000&&right.LengthSquared()>.7f)){
+                    mem.throttle=0;continue;
+                }
+                right=Vector3.Normalize(right);
+                // Keep a fraction of real pre-correction lateral momentum.
+                // Implicit tyre relaxation: preserve only what the instantaneous
+                // velocity alignment just took away. Never steer into a slide.
+                float prev=Vector3.Dot(mem.velocity,right);
+                float current=Vector3.Dot(b.Velocity.Linear,right);
+                float grip=Math.Clamp(cmd.LateralGripG,.4f,4)*9.81f;
+                float removed=prev-current;
+                float speedFactor=Math.Clamp((v-4)/12,0,1);
+                float tau=.012f+.021f*speedFactor;
+                float restitution=0;
+                if(prev*removed>0&&Math.Abs(removed)<grip*dt*1.2f&&Math.Abs(prev)<1.2f){
+                    float wanted=Math.Min(.60f,Math.Abs(prev)*tau/(tau+dt))*speedFactor;
+                    float keep=Math.Clamp(wanted-Math.Abs(current),0,Math.Abs(removed));
+                    restitution=MathF.CopySign(keep,prev);
+                }
+                // Throttle torque may rise gradually after a lift. Never add
+                // power, prolong throttle, or delay the planner's braking.
+                float torque=drive>0?Math.Min(drive,mem.throttle+dt*28f):drive;
+                mem.throttle=Math.Max(0,torque);
+                float wake=drive>0&&cmd.TargetSpeed>v+.5f?mem.dragRelief:0;
+                var delta=right*restitution+fwd*((torque-drive+wake)*dt)*Math.Clamp((v-2)/4,0,1);
+                float ay=Math.Clamp((current+restitution-prev)/dt,-grip,grip);
+                // Apply the contact-patch moment to the chassis, allowing the
+                // existing four wheel springs and dampers to accept the load.
+                var moment=Vector3.Cross(-up*.085f,kg*dt*(right*ay+fwd*torque));
+                if(!float.IsFinite(delta.LengthSquared()+moment.LengthSquared()))continue;
+                b.ApplyLinearImpulse(delta*kg);
+                b.ApplyAngularImpulse(moment);
+            }
+        }catch(Exception ex){Fault(ex);}
     }
 }
 
@@ -157,7 +306,7 @@ public sealed class Pacer {
     public double Remaining=>Math.Max(0,(1-Progress)*Length);
     public bool Legacy=>style==3;
     readonly int style,entry,pack,line;
-    readonly double gather,ready,launch;
+    readonly double gather,ready,launch,greenSpeed;
     readonly bool daytona;
     public Pacer(int cruise,double length,int mode=3,int roll=110,int close=80,int sprint=165,int signal=0,bool bank=false){
         if(cruise<50||cruise>210||length<250||length>300000||mode<1||mode>3||
@@ -167,7 +316,12 @@ public sealed class Pacer {
         gather=Math.Min(1250,Length*.26);
         ready=Math.Min(420,Length*.095);
         Signal=Legacy?0:Math.Min(signal,Length*.055);
-        launch=style==1&&Signal>0?Signal+Math.Min(35,Signal*.2):Signal;
+        // IMSA: lead into the green in both full and sector starts.
+        // Derive a continuous speed envelope from remaining road, not an
+        // instantaneous speed jump. WEC holds a steady rolling pace.
+        launch=style==1?Signal+Math.Min(215,Math.Max(0,ready-Signal)):Signal;
+        greenSpeed=launch>Signal?Math.Min(line,Math.Min(pack+40,
+            Math.Sqrt(pack*pack+2*1.95*12.96*(launch-Signal)))):pack;
         Pace=Legacy?cruise:roll;
     }
     static double Blend(double f){f=Math.Clamp(f,0,1);return f*f*(3-2*f);}
@@ -208,13 +362,14 @@ public sealed class Pacer {
             if(Phase==2)Stage=3;
             if(Phase==3)Stage=4;
             // Only IMSA leads into the signal. WEC stays steady until lights out.
-            if(!Short&&left<=launch && launch>Signal){
-                Pace=Mix(pack,Math.Min(line,pack+12),(launch-left)/(launch-Signal));Stage=5;
+            if(left<=launch && launch>Signal){
+                double fraction=Math.Clamp((launch-left)/(launch-Signal),0,1);
+                Pace=Math.Sqrt(pack*pack+(greenSpeed*greenSpeed-pack*pack)*fraction);Stage=5;
             }
         }
         // Let the back rows clear their grid boxes before asking the pole car
         // for cruising speed, especially when the timing gate is in a chicane.
-        if(Short&&Phase==1)Pace=Math.Min(Pace,Mix(38,Math.Min(Cruise,entry+20),(elapsed-2500)/14000d));
+        if(Short&&Phase==1)Pace=Math.Min(Pace,Mix(36,Math.Min(Cruise,entry+14),(elapsed-3000)/19000d));
         if(Short&&PairedGrid&&Phase==1){Phase=2;Stage=3;}
         if(laps>=1||Progress>=1.0001||Signal>0&&left<=Signal)Release(false);
         if(elapsed>=Math.Max(90000,45000+Length*3600/Math.Min(Math.Min(Cruise,80),Math.Min(entry,pack))*2.25))Release();
@@ -239,8 +394,7 @@ public sealed class Pacer {
             // Light is green. Ramp the ceiling over each car's run to the
             // line, never change its actual acceleration, power or position.
             double run=Math.Clamp(1-(1-car)*Length/Math.Max(1,Signal),0,1);
-            double from=!Short&&style==1&&Signal>0?Math.Min(line,pack+12):pack;
-            return Math.Sqrt(from*from+(line*line-from*from)*run);
+            return Math.Sqrt(greenSpeed*greenSpeed+(line*line-greenSpeed*greenSpeed)*run);
         }
         double interval=Interval(Align(index,car));
         double desired=paired?interval*2:Spacing;
@@ -262,6 +416,9 @@ public sealed class Pacer {
             double stop=Blend((car-.588)/.057)*Blend((.732-car)/.028);
             cap=Math.Min(cap,Mix(232,125,stop));
         }
+        // No backward step in the head car's acceleration at GREEN. A row
+        // farther back should not be faster than the next row on release.
+        if(Stage==5)cap=Math.Min(cap,Pace+Math.Clamp((Remaining-Signal)*.18,0,24));
         return Math.Clamp(cap,10,Legacy?Math.Min(165,Cruise+12):232);
     }
 }
@@ -374,7 +531,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             initial(pair.Key,pair.Value);ceiling(pair.Key,pair.Value);
         }
         foreach(var entry in passAfter)cooldown.SetValue(entry.Key,entry.Value);
-        passAfter.Clear();originals.Clear();
+        passAfter.Clear();originals.Clear();steering.Clear();
     }
     void Begin(SessionState state,byte[] grid){
         NJAttack.Attack.FormationActive=true;Restore();session=state;sessionKey=Guid.NewGuid().ToString("N");checkGo=0;
@@ -406,18 +563,34 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             pole=Math.Sign(d);return;
         }
     }
+    sealed class LaneInput {
+        internal float target,rate;
+        internal long time;
+    }
+    readonly Dictionary<AiState,LaneInput> steering=new();
     void Arrange(AiState ai,int side,double align){
-        if(align<=0||ai.IsOvertaking||ai.CurrentSpeed<3)return;
+        if(align<=0||ai.IsOvertaking||ai.CurrentSpeed<3){steering.Remove(ai);return;}
         var spline=(AssettoServer.Server.Ai.Splines.AiSpline)splineField.GetValue(ai)!;
         ref readonly var point=ref spline.Points[ai.CurrentSplinePointId];
         float l=point.SideLeft,r=point.SideRight,width=l+r;
-        if(!float.IsFinite(width)||l<0||r<0||width<6.6f)return;
+        if(!float.IsFinite(width)||l<0||r<0||width<6.6f){steering.Remove(ai);return;}
         float spread=bankRoute?Math.Clamp(width*.2f,1.6f,2.1f):Math.Clamp(width*.24f,1.6f,2.55f);
         float aim=Math.Clamp((r-l)*.5f+side*spread,1.55f-l,r-1.55f)*(float)align;
-        float prev=(float)lane.GetValue(ai)!;
-        float goal=prev+Math.Clamp(aim-prev,-.115f,.115f);
-        demand.SetValue(ai,aim);
-        lane.SetValue(ai,goal);
+        long now=sessions.ServerTimeMilliseconds;
+        if(!steering.TryGetValue(ai,out var input)||now-input.time>250)
+            steering[ai]=input=new LaneInput{target=(float)lane.GetValue(ai)!,time=now-50};
+        // Move only the steering preview, with a bounded lateral speed and
+        // acceleration. Keep room to brake and let the native solver follow it.
+        float dt=Math.Clamp((now-input.time)*.001f,.01f,.1f);
+        input.time=now;
+        float residual=aim-input.target;
+        float desired=Math.Clamp(4*residual,-2.4f,2.4f);
+        input.rate+=Math.Clamp(desired-input.rate,-dt*4.5f,dt*4.5f);
+        float lead=Math.Clamp(ai.CurrentSpeed*.042f,.6f,1.6f);
+        float next=Math.Clamp(input.target+input.rate*dt,ai.PhysicalLateralOffsetMeters-lead,ai.PhysicalLateralOffsetMeters+lead);
+        input.target=Math.Clamp(next,1.45f-l,r-1.45f);
+        demand.SetValue(ai,input.target);
+        lane.SetValue(ai,input.target);
     }
     // Short rolling start. Plan the entire grid before moving a single car.
     // Only issue the game's native grid packet during the stationary countdown.
@@ -448,7 +621,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         if(layout.IsPointToPoint||Math.Abs(length-meters)>meters*.12f||length<850)throw new InvalidDataException("Invalid short route");
         float head=startFraction*length;
         bool early=length-head>Math.Min(1250,length*.26f)||daytona&&startFraction<.729f;
-        float spacing=early?12:7;
+        float spacing=early?(bankRoute?16:12):7;
         if(head-spacing*(count-1)<length*.16f||length-head<Math.Max(200,pacer.Signal+75))
             throw new InvalidDataException("Grid too close to timing line");
         var grid=new Place[count];
@@ -559,8 +732,8 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         peakGap=Math.Max(peakGap,widest);
         // Only trim the leading group on open sections. A stopped car, a
         // pit reset or a missing client must not hold the whole race hostage.
-        double want=widest<Math.Min(550,meters*.32)&&pacer.Phase==1&&pacer.Stage!=2
-            ?Math.Clamp((widest-36)/100,0,1):0;
+        double want=widest<Math.Min(550,meters*.32)&&pacer.Phase==1
+            ?Math.Clamp((widest-28)/55,0,1):0;
         if(want>0)splitAt=split;
         compression+=Math.Clamp(want-compression,-.035,.025);
     }
@@ -616,7 +789,16 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         }
         int phase=pacer.Phase;
         MonitorPack(far);
-        if(phase==4&&lastPhase!=phase)Log.Information("[Formation] maximum pack gap {Gap:F1} m",peakGap);
+        if(phase==4&&lastPhase!=phase){
+            float leaderKph=0;double frontProgress=double.NegativeInfinity;
+            foreach(var slot in order){
+                if(!current[slot]||positions[slot]<=frontProgress)continue;
+                var frontCar=manager.EntryCars[slot];
+                frontProgress=positions[slot];
+                leaderKph=(frontCar.AiControlled?frontCar.GetRaceAiStateSnapshot()?.CurrentSpeed??0:frontCar.Status.Velocity.Length())*3.6f;
+            }
+            Log.Information("[Formation] maximum pack gap {Gap:F1} m, leader {Lead:F1} km/h at green",peakGap,leaderKph);
+        }
         if(pacer.Released&&greenAt==0){greenAt=now;if(pacer.Free)Restore();}
         if(greenAt!=0&&now-greenAt>5500&&
            (pacer.Free||now-greenAt>=32000||order.All(id=>!current[id]||positions[id]>=1))){
@@ -669,7 +851,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             }
             double speed=seen[id]?pacer.GapTarget(i,lead,positions[id],actualFront,paired):pacer.Pace;
             if(!pacer.Released&&current[id]&&compression>0&&positions[id]>splitAt)
-                speed=Math.Min(speed,pacer.Pace*(1-.14*compression));
+                speed=Math.Min(speed,pacer.Pace*(1-.20*compression));
             bool released=pacer.Released&&(pacer.Free||!current[id]||positions[id]>=1);
             if(car.AiControlled){
                 scratch.Clear();car.GetInitializedStates(scratch);
@@ -880,7 +1062,7 @@ local function drawGuide(k,hover)
   label('P'..s.slot,24,2,9,76,46,white)
   label(who,16,2,43,76,71,green and mint or muted)
   local lane=s.lane==1 and '左列' or '右列'
-  label((s.phase==0 or green) and stages[s.phase] or s.lane>0 and (lane..'交错') or titles[s.stage] or stages[s.phase],20,90,3,194,31,accent,-1)
+  label((s.phase==0 or green) and stages[s.phase] or s.stage==5 and (s.lane>0 and lane..'提速' or '提速待发') or s.lane>0 and (lane..'交错') or titles[s.stage] or stages[s.phase],20,90,3,194,31,accent,-1)
   label(mark,17,193,4,332,31,green and mint or tone==red and red or white,1)
   label(advice,19,90,29,336,56,tone,-1)
   label(meta,14,90,55,338,78,muted,-1)

@@ -22,6 +22,7 @@ internal static class FormationInstall {
     internal static void Configure(RaceSettings r,ref string yml){
         // Only the local host can signal an active grid. Old requests never match a new session.
         if(File.Exists(DataFile("state")))Write(DataFile("state"),new byte[0]);
+        Write(DataFile("drive"),Encoding.ASCII.GetBytes(r.aiCount>0&&r["Fidelity"]==3?"1":"0"));
         bool attack=r["Attack"]!=0&&r.aiCount>0&&!r.Course.Special;
         bool banking=RollPlan.Banking(r);
         if(r["Rolling"]==0&&(r.aiCount==0||r.Course.Special))return;
@@ -46,7 +47,8 @@ internal static class FormationInstall {
             var split=TrackGrid.StartSector(track,r["Rolling"]);
             double frac=split.Millionths*.000001;
             double remaining=(1-frac)*track.Meters;
-            double spacing=remaining>Math.Min(1250,track.Meters*.26)||RollPlan.Daytona(r)&&frac<.729?12:7;
+            bool early=remaining>Math.Min(1250,track.Meters*.26)||RollPlan.Daytona(r)&&frac<.729;
+            double spacing=early?(RollPlan.Daytona(r)?16:12):7;
             if((frac-.16)*track.Meters<spacing*(r.aiCount+r.humanCount-1)||remaining<Math.Max(200,Math.Min(plan.Signal,track.Meters*.055)+75))
                 throw new InvalidDataException(split.Description+"。发车位离起点线太近，请换一个赛段或完整暖胎圈。");
             start=split.ToString();

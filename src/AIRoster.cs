@@ -76,8 +76,8 @@ partial class Garage {
         public int Free;
         public int Total;
         readonly int[] numbers,usedNumbers;
-        public Palette(string model,int[] sharedNumbers){
-            Names=SkinsFor(model);Free=Names.Length;
+        public Palette(string model,int[] sharedNumbers,bool f1){
+            Names=f1?F1Calendar.Paints(model):SkinsFor(model);Free=Names.Length;
             if(Free==0)throw new InvalidDataException("缺少可用涂装 "+model);
             count=new int[Free];fixedChoice=new bool[Free];
             // Different LMP2 events sometimes share virtually the same livery and number.
@@ -126,7 +126,7 @@ partial class Garage {
         var usedNumbers=id=="lmp2"?new int[1000]:null;
         var palettes=new Dictionary<string,Palette>(StringComparer.Ordinal);
         Func<string,Palette> paints=m=>{
-            Palette p;if(!palettes.TryGetValue(m,out p))palettes.Add(m,p=new Palette(m,usedNumbers));return p;
+            Palette p;if(!palettes.TryGetValue(m,out p))palettes.Add(m,p=new Palette(m,usedNumbers,id==F1Calendar.GroupId));return p;
         };
         for(int j=0;j<n;j++){
             var m=plan.Models[j]=r.HumanModel(j);
@@ -152,6 +152,10 @@ partial class Garage {
             if(plan.Models[j]==null){
                 // Keep the original class rotation unless the assigned model has no fresh skin.
                 string m=pool[i%pool.Length];
+                if(id==F1Calendar.GroupId&&r.aiFleet==0){
+                    // Count human and manually reserved slots before distributing each automatic seat.
+                    m=pool.OrderBy(k=>paints(k).Total).ThenBy(k=>paints(k).Free<=0).First();
+                }
                 if(paints(m).Free<=0){
                     string alternate=null;
                     for(int q=1;q<pool.Length;q++){

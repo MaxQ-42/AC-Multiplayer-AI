@@ -30,6 +30,7 @@ public static class GroupStore {
         new GroupEntry{id="tcr",name="TCR Virtual",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
         new GroupEntry{id="lmp2",name="LMP2 · ORECA",defaultTrack="spa",builtIn=true},
         new GroupEntry{id="free",name="自由混选 · 全部车辆",defaultTrack="spa",cars=new string[0],builtIn=true},
+        new GroupEntry{id=F1Calendar.GroupId,name=F1Calendar.GroupName,defaultTrack=F1Calendar.Rounds[0].Keys[0],cars=F1Calendar.Cars,builtIn=true},
         new GroupEntry{id=F3Pack.GroupId,name=F3Pack.GroupName,defaultTrack="melbourne-layout_f1_2026",cars=new[]{F3Pack.PrimaryCarId},builtIn=true}
     };
 
@@ -137,6 +138,7 @@ public static class GroupStore {
         if(id=="lmp2")return RaceSettings.Prototypes;
         if(id=="tcr")return RaceSettings.Touring;
         if(id=="nls")return RaceSettings.Supercars;
+        if(id==F1Calendar.GroupId)return F1Calendar.AvailableCars();
         if(id==F3Pack.GroupId)return F3Pack.CarPool();
         if(id=="nlsgt"||id=="spa"){
             return Garage.All.Values.Where(v=>v.builtIn&&v.group!="tcr"&&v.group!="lmp2")

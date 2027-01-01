@@ -17,7 +17,6 @@ internal sealed class RollPlan {
     }
     internal static int[] Defaults(RaceSettings r,int mode){
         if(mode==3)return new[]{110,Math.Min(160,r["Pace"]),80,165,0};
-        if(r["Rolling"]>=2)return new[]{110,150,60,175,130};
         return mode==1?new[]{140,185,110,190,180}:new[]{125,165,95,165,125};
     }
     internal static RollPlan Get(RaceSettings r){
@@ -131,8 +130,10 @@ partial class Dashboard {
         int V(int index){return (int)inputs[index].Value;}
         void RefreshPlan(){
             int m=RollPlan.ModeOf(r,mode.SelectedIndex);
-            hint.Text=r["Rolling"]>=2?"短暖胎从所选计时门起步，末段双列交错，绿旗后提速。":m==1?"领车进入发车区提速，随后亮绿灯。":m==2?"领车维持编队速度，亮绿灯后才加速。":"沿用单段巡航，起点线放行。";
             int meters=m==3?0:Math.Min(V(4),(int)(r.Course.Meters*.055));
+            double run=Math.Min(215,Math.Max(0,Math.Min(420,r.Course.Meters*.095)-meters));
+            int approach=(int)Math.Round(Math.Min(Math.Min(V(3),V(2)+40),Math.Sqrt(V(2)*V(2)+2*1.95*12.96*run)));
+            hint.Text=m==1?"IMSA · 绿旗前逐步提速至约 "+approach+" km/h，过线目标 "+V(3)+"。":m==2?"WEC · 编队保持 "+V(2)+" km/h，亮绿灯后加速。":"沿用单段巡航，起点线放行。";
             summary.Text=m==3?"巡航 "+V(1)+" km/h   →   编队 "+Math.Min(80,V(1))+" km/h   →   过线放行":
                 (custom?"自定义":"推荐")+"    "+V(0)+"  →  "+V(1)+"  →  "+V(2)+"  →  "+V(3)+" km/h       "+(meters>0?"距起点线 "+meters+" 米亮绿灯":"过线放行");
             flags.Text=(RollPlan.Daytona(r)&&m!=3?"戴通纳内场和减速弯会自动收速。":"速度为目标值，AI 仍按弯道与车距减速。")+

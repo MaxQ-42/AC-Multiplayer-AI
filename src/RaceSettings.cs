@@ -114,7 +114,7 @@ public partial class RaceSettings {
         new Option(0,"Skill","驾驶强度",86,0,100,"%"),new Option(0,"Aggression","进攻性",60,0,100,"%"),
         new Option(0,"SkillVar","强度浮动",0,0,100,"%"),new Option(0,"AggVar","进攻性浮动",0,0,100,"%"),
         new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速|自然加速 · 戴通纳 Oreca 07"),
-        new Option(0,"Fidelity","物理计算精度",1,"节省资源|均衡|高精度"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
+        new Option(0,"Fidelity","物理计算精度",3,"节省资源|均衡|高精度|高精度 · 动态轮胎"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
         new Option(0,"Attack","AI 超车策略",1,"原版策略|积极争位 · 安全避让"),
         new Option(0,"CornerG","LMP2 过弯抓地",0,"自动|"+string.Join("|",CornerG.Select(x=>x+" g"))),
         new Option(0,"BrakeMps","LMP2 制动减速度",0,"自动|"+string.Join("|",BrakeMps.Select(x=>x+" m/s²"))),
@@ -124,13 +124,14 @@ public partial class RaceSettings {
         new Option(2,"Air","气温",22,0,45,"°C"),new Option(2,"Road","路面温度",28,0,65,"°C"),
         new Option(2,"Wind","风速",0,0,55,"km/h"),new Option(2,"Dir","风向",0,0,359,"°"),
         new Option(2,"Zone","赛道时区",0,string.Join("|",TrackClock.Choices)),
-        new Option(2,"Season","比赛日期 · 当地",0,"6 月 21 日 · 原预设|1 月 15 日|2 月 15 日|3 月 15 日|4 月 15 日|5 月 15 日|6 月 15 日|7 月 15 日|8 月 15 日|9 月 15 日|10 月 15 日|11 月 15 日|12 月 15 日"),
+        new Option(2,"Season","比赛日期 · 当地",0,"6 月 21 日 · 原预设|1 月 15 日|2 月 15 日|3 月 15 日|4 月 15 日|5 月 15 日|6 月 15 日|7 月 15 日|8 月 15 日|9 月 15 日|10 月 15 日|11 月 15 日|12 月 15 日|"+F1Calendar.DateOptions()),
         new Option(3,"Practice","练习 · 0 关闭",0,0,120,"分"),new Option(3,"Qualify","排位 · 0 关闭",0,0,120,"分"),
         new Option(3,"Laps","正赛圈数",5,1,150,"圈"),new Option(3,"Wait","发车倒计时",30,20,180,"秒"),
         new Option(3,"Grace","完赛宽限",150,30,1200,"秒"),new Option(3,"Result","成绩页停留",30,5,180,"秒"),
         new Option(3,"Order","正赛发车顺位",0,"手动指定|按上一节最佳圈"),new Option(3,"Reverse","加赛",0,"常规循环|每轮加赛 · 按最佳圈逆序"),
         new Option(3,"Rolling","暖胎圈 · 房主",0,"关闭 · 静止发车|完整 1 圈 · 双列交错|短暖胎 · 最后赛段|短暖胎 · 第 2 赛段|短暖胎 · 第 3 赛段"),
         new Option(3,"Pace","暖胎圈分段速度",140,50,210,"km/h"),
+        new Option(9,"Drive673","动态轮胎版本",1,0,1),
         new Option(9,"RollMode","发车节奏",0,"自动|IMSA|WEC|旧版"),
         new Option(9,"RollCustom","自定义暖胎",0,0,1),
         new Option(9,"RollEntry","驶出发车格",140,50,180,"km/h"),
@@ -244,6 +245,7 @@ public partial class RaceSettings {
     public static string Root {get{return AppFiles.Root;}}
     public static string Profile(string id){return Path.Combine(Root,"profiles",id+".json");}
     public static RaceSettings Defaults(string id){
+        if(id==F1Calendar.GroupId)return F1Calendar.Defaults();
         if(id==F3Pack.GroupId)return F3Pack.BuildDefaults();
         var cfg=new RaceSettings();if(id.StartsWith("nls")||id=="tcr")cfg["Grace"]=600;
         string p=Path.Combine(Root,"比赛设置.ini");
@@ -265,6 +267,9 @@ public partial class RaceSettings {
     public static RaceSettings ReadString(string data){
         var s=new JavaScriptSerializer().Deserialize<RaceSettings>(data);
         if(s==null)throw new InvalidDataException("预设无效。");
+        // Migrate the old default once. Keep explicit Efficient and High modes
+        // and honour a later manual switch back to Balanced.
+        if(s.values!=null&&!s.values.ContainsKey("Drive673")&&s.values.ContainsKey("Fidelity")&&s.values["Fidelity"]==1)s.values["Fidelity"]=3;
         if(s.values!=null&&s.values.ContainsKey("Order")&&s.values["Order"]==2)s.values["Order"]=1;
         if(s.values!=null&&!s.values.ContainsKey("RollMode")&&s.trackKey=="rt_daytona-layout_imsa_2026"
             &&s.values.ContainsKey("Straight")&&(s.values["Straight"]==1||s.values.ContainsKey("Skill")&&s.values["Skill"]==100)&&Prototypes.Contains(s.hostModel))
@@ -351,7 +356,7 @@ public partial class RaceSettings {
         int seconds=this["Hour"]*3600+this["Minute"]*60;
         int mult=new[]{0,1,2,5,10,15,30,60}[this["Mult"]];
         if(ServerLaps>150)throw new InvalidDataException("滚动发车另加 1 圈暖胎，正赛最多可设 149 圈。");
-        long date=this["Season"]==0?1782000000L:(new DateTime(2026,this["Season"],15)-new DateTime(1970,1,1)).Ticks/TimeSpan.TicksPerSecond;
+        long date=F1Calendar.Timestamp(this["Season"]);
         string gfx="3_clear_type="+weatherId[this["Weather"]]+"_start="+date+"_time="+seconds+"_mult="+mult;
         var dict=new Dictionary<string,object>{
             {"LAPS",ServerLaps},{"WAIT_TIME",this["Wait"]},{"RACE_OVER_TIME",this["Grace"]},{"RESULT_SCREEN_TIME",this["Result"]},
@@ -376,7 +381,7 @@ public partial class RaceSettings {
             {"Difficulty",Frac(this["Skill"])},{"Aggression",Frac(this["Aggression"])},
             {"DifficultyVariancePercent",this["SkillVar"]},{"AggressionVariancePercent",this["AggVar"]},
             {"MaxSpeedVariationPercent",Frac(this["SpeedVar"])},{"UpdateHz",60},
-            {"Fidelity",new[]{"Efficient","Balanced","High"}[this["Fidelity"]]},
+            {"Fidelity",new[]{"Efficient","Balanced","High","High"}[this["Fidelity"]]},
             {"JoinSlotSelection","First"}
         };
         foreach(var kv in ai)yml=Set(yml,kv.Key,kv.Value,true);
@@ -405,6 +410,7 @@ public static class ProfileSync {
         if(name.Equals("last-page.txt",StringComparison.OrdinalIgnoreCase))return true;
         if(name.Equals("custom-groups.json",StringComparison.OrdinalIgnoreCase))return true;
         if(name.Equals("free.json",StringComparison.OrdinalIgnoreCase))return true;
+        if(name.Equals(F1Calendar.GroupId+".json",StringComparison.OrdinalIgnoreCase))return true;
         if(name.Equals(F3Pack.GroupId+".json",StringComparison.OrdinalIgnoreCase))return true;
         if(RaceSettings.ids.Any(id=>name.Equals(id+".json",StringComparison.OrdinalIgnoreCase)))return true;
         return Regex.IsMatch(name,@"^custom_[a-z0-9_]{2,32}\.json$",RegexOptions.IgnoreCase);

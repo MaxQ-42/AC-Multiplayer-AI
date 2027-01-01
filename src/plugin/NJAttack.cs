@@ -21,12 +21,26 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
 
     readonly long[] lastTry=new long[256];
     long lastTick;
-    readonly long[] active=new long[256],left=new long[256];
-    readonly float[] entrySpeed=new float[256];
-    static readonly Action<AiState,float> target=typeof(AiState).GetProperty("TargetSpeed")!.GetSetMethod(true)!.CreateDelegate<Action<AiState,float>>();
+    readonly bool daytona=NJFormation.Banking.MatchesCourse();
+    static readonly System.Reflection.FieldInfo cooldown=typeof(AiState).GetField("_passCooldownUntil",Internal)!;
+    // Allow emergency obstacle avoidance. A voluntary move ahead of the
+    // Daytona bus stop needs room to gain a full car length, return and brake.
+    bool Approach(AiState car,long now){
+        if(!daytona||car.IsOvertaking||car.CurrentSpeed<35)return false;
+        if(car.EntryCar.GetRaceAiStateSnapshot() is not {} state)return false;
+        if(state.LapProgress is not double fraction)return false;
+        double at=fraction*5701;
+        if(at<2850||at>3990)return false;
+        double v=car.CurrentSpeed,braking=Math.Max(0,(v*v-40*40)/(2*15d));
+        double available=3770-at-braking;
+        if(available>v*5.5+30)return false;
+        long pending=(long)cooldown.GetValue(car)!;
+        if(pending<now+150)cooldown.SetValue(car,now+350L);
+        return true;
+    }
     static T Read<T>(object val,string key)=>(T)val.GetType().GetProperty(key)!.GetValue(val)!;
     // Keep the native pass corridor, merging and contact checks in control.
-    // This service only requests additional native pass decisions and an AI throttle lift.
+    // This service only requests additional native pass decisions.
     // Do not change vehicle physics, player controls, position or speed. Never intervene
     // near a player, in a formation lap or while the original planner requires braking.
     internal static bool FormationActive;
@@ -49,34 +63,23 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
            state.IsStoppedByRaceControl||now-lastTick<30)return;
         lastTick=now;
         cars.Clear();foreach(var car in manager.EntryCars)if(car.AiControlled)car.GetInitializedStates(cars);
-        foreach(var actor in cars){
-            if(actor.OvertakeTargetSessionId is not byte key||actor.EntryCar.RaceAggression<.8f||actor.CurrentSpeed<35||actor.InitialMaxSpeed<48)continue;
-            AiState? front=null;
-            foreach(var candidate in cars)if(candidate.EntryCar.SessionId==key){front=candidate;break;}
-            if(front==null||front.IsOvertaking||front.CurrentSpeed<35||front.InitialMaxSpeed<48)continue;
-            if(now-active[key]>750){left[key]=now;entrySpeed[key]=front.CurrentSpeed;}
-            active[key]=now;
-            float apart=Math.Abs(front.PhysicalLateralOffsetMeters-actor.PhysicalLateralOffsetMeters);
-            if(apart>1.5f&&now-left[key]<4000&&!HumanNear(front)&&!HumanNear(actor)
-                &&Vector3.DistanceSquared(actor.Status.Position,front.Status.Position)<36*36
-                && Math.Abs(front.SteeringAngleRadians)<.072f){
-                float v=Math.Max(entrySpeed[key]*.90f,front.CurrentSpeed-.24f);
-                if(front.TargetSpeed>v)target(front,v);
-            }
-        }
         foreach(var car in cars){
+            if(Approach(car,now)||HumanNear(car))continue;
             byte id=car.EntryCar.SessionId;
             if(car.EntryCar.RaceAggression<.65f||car.CurrentSpeed<19||car.InitialMaxSpeed<45)continue;
             if(car.IsOvertaking||car.TargetSpeed<car.CurrentSpeed)continue;
             float gap=car.ClosestAiObstacleDistance;
-            if(gap<8.1f||gap>27||now-lastTry[id]<550||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
+            if(gap<7f||gap>41||now-lastTry[id]<350||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
             lastTry[id]=now;
             object? obs=find.Invoke(car,null);if(obs==null)continue;
             float dist=Read<float>(obs,"ClearanceMeters");
-            if(dist<8.1||dist>27||Read<bool>(obs,"IsStoppedCluster"))continue;
+            if(dist<7||dist>41||Read<bool>(obs,"IsStoppedCluster"))continue;
             var part=Read<object>(obs,"Participant");
             if(Read<int>(obs,"ClusterSize")!=1||Read<float>(part,"Speed")>car.CurrentSpeed+1.0f||
                Read<float>(part,"Speed")<16||(bool)passed.Invoke(car,new object[]{false})!)continue;
+            // Do not make the other car lift to manufacture an overtake.
+            float closing=car.CurrentSpeed-Read<float>(part,"Speed");
+            if(closing<=.15f||dist>Math.Min(41,12+closing*7))continue;
             begin.Invoke(car,new object[]{obs,false});
         }
     }

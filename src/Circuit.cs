@@ -23,6 +23,16 @@ internal sealed class Circuit:Control{
     int lastResize;bool settling;
     bool hot,closed;
     public bool ReadOnlyPreview;
+    string seasonTitle,seasonDetail;
+    internal void SetEvent(TrackData t,string group,int season){
+        var round=group==F1Calendar.GroupId?F1Calendar.Find(t.Key):null;
+        string title=round==null?null:round.Code+"  "+round.Title.Split('·')[0].Trim();
+        string detail=round==null?null:round.Title.Split('·')[1].Trim()+"  ·  "+round.SessionLabel(season);
+        if(seasonTitle!=title||seasonDetail!=detail){
+            seasonTitle=title;seasonDetail=detail;Invalidate();
+        }
+        Set(t);
+    }
     internal bool PreviewReady{get{return track==null||current!=null;}}
     public Circuit(){
         DoubleBuffered=true;ResizeRedraw=true;Cursor=Cursors.Hand;AccessibleRole=AccessibleRole.PushButton;TabStop=true;
@@ -157,14 +167,15 @@ internal sealed class Circuit:Control{
             }
             int offset=Math.Max(0,(Height-96)/2);
             using(var b=new SolidBrush(Theme.Accent))g.FillRectangle(b,18,16+offset,16,3);
-            string tag=ReadOnlyPreview?"布局预览":"切换赛道";
+            string tag=ReadOnlyPreview?"本机布局":seasonTitle!=null?"F1 2027  ·  切换赛道":"切换赛道";
             var tagFont=Theme.Face(9,true);
             int tagW=TextRenderer.MeasureText(tag,tagFont,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
             Theme.Draw(g,tag,tagFont,Color.FromArgb(220,223,230),42,7+offset,tagW+4,21);
             if(!ReadOnlyPreview)Theme.Draw(g,"\uE70D",Theme.Icons(8),Theme.Dim,42+tagW+6,8+offset,16,20);
             bool compact=Width<315;
-            Theme.Draw(g,track.Name,Theme.Face(compact?(track.Name.Length>7?13:14.5f):(track.Name.Length>7?14.5f:16.5f),true),Theme.Text,16,30+offset,Width-(compact?95:142),34);
-            Theme.Draw(g,(track.Variant==""?"":track.Variant+" · ")+(track.Special?"自由练习":track.Boxes+" 车位"),Theme.Face(compact?8.8f:9.5f),Color.FromArgb(196,200,210),17,65+offset,Width-(compact?88:142),22);
+            string caption=seasonTitle??track.Name;
+            Theme.Draw(g,caption,Theme.Face(compact?(caption.Length>7?13:14.5f):(caption.Length>7?14.5f:16.5f),true),Theme.Text,16,30+offset,Width-(compact?95:142),34);
+            Theme.Draw(g,seasonDetail??((track.Variant==""?"":track.Variant+" · ")+(track.Special?"自由练习":track.Boxes+" 车位")),Theme.Face(compact?8.8f:9.5f),Color.FromArgb(196,200,210),17,65+offset,Width-(compact?88:142),22);
             g.Restore(state);
             using(var pen=new Pen(!ReadOnlyPreview&&(hot||Focused)?Theme.Hot:Theme.CardEdge))g.DrawPath(pen,path);
         }
@@ -312,7 +323,7 @@ internal sealed class MenuStyle:ProfessionalColorTable{
 }
 
 internal sealed class CourseDialog:Form{
-    static readonly string[] CategoryFilters={"全部类别","FIA F3 赛历","F1 大奖赛","正规赛道","山路 / 漂移","公路 / 漫游","椭圆 / Indy","自由练习"};
+    static readonly string[] CategoryFilters={"全部类别","FIA F3 赛历",F1Calendar.Filter,"F1 大奖赛","正规赛道","山路 / 漂移","公路 / 漫游","椭圆 / Indy","自由练习"};
     CourseList list;
     CourseRail rail;
     ListBox facetList;
@@ -329,13 +340,18 @@ internal sealed class CourseDialog:Form{
     internal bool PreviewReady{get{return Selected==null||preview.PreviewReady;}}
     string mode,activeFacetKey="";
     Button accept;
+    DarkButton raceChoice,sprintChoice,trackChoice;
+    int sessionIndex;
+    bool F1View{get{return catBox.SelectedItem as string==F1Calendar.Filter;}}
+    internal F1Calendar.Round Session{get{return F1View&&Selected!=null&&sessionIndex!=0?F1Calendar.Find(Selected.Key):null;}}
+    internal bool Sprint{get{return Session!=null&&sessionIndex==2;}}
     bool searching,buildingFacets;
     int facetMode; // 0=country, 1=tag, 2=year
     readonly int humans;
     readonly ToolTip tip=new ToolTip{AutoPopDelay=8000,InitialDelay=300};
     internal CourseDialog(TrackData initial,string group,int humanCount=2){
         humans=humanCount;
-        mode=group;
+        mode=group;sessionIndex=group==F1Calendar.GroupId?1:0;
         SuspendLayout();
         LocalAppearance.Window(this,"选择赛道",new Size(1056,620));
         AutoScaleMode=AutoScaleMode.None;
@@ -349,14 +365,14 @@ internal sealed class CourseDialog:Form{
         var bar=Theme.PanelAt(this,22,56,418,38);
         Theme.LabelAt(bar,"\uE721",10,5,22,26,10.5f,false,Theme.Dim).Font=Theme.Icons(10.5f);
         filter=Theme.Add(bar,new TextBox{ForeColor=Theme.Text,BackColor=Theme.Card,BorderStyle=BorderStyle.None,Font=Theme.Face(10f),AccessibleName="搜索赛道、地区、年份或标签"},38,9,332,22);
-        var prompt=Theme.LabelAt(bar,"搜索赛道 / 国家 / 城市 / 标签 (如 f1 2026)",36,4,334,30,9f,false,Theme.Muted);
+        var prompt=Theme.LabelAt(bar,"搜索赛道 / 城市 / 标签（赛历中可搜站次）",36,4,334,30,9f,false,Theme.Muted);
         prompt.BringToFront();prompt.MouseDown+=(o,e)=>filter.Focus();
         var clear=Theme.Btn(bar,"\uE711",376,3,36,30,()=>{filter.Clear();filter.Focus();},false);
         ((DarkButton)clear).Flat=true;clear.Font=Theme.Icons(9f);clear.Visible=false;
         Shown+=(o,e)=>{list.Focus();prompt.Visible=filter.TextLength==0;};
         filter.GotFocus+=(o,e)=>prompt.Visible=false;filter.LostFocus+=(o,e)=>prompt.Visible=filter.TextLength==0;
 
-        catBox=Theme.Drop(this,CategoryFilters,450,58,154);catBox.SelectedIndex=group==F3Pack.GroupId?1:0;catBox.AccessibleName="按赛道类别筛选";
+        catBox=Theme.Drop(this,CategoryFilters,450,58,154);catBox.SelectedIndex=group==F3Pack.GroupId?1:group==F1Calendar.GroupId?Array.IndexOf(CategoryFilters,F1Calendar.Filter):0;catBox.AccessibleName="按赛道类别筛选";
         sortBox=Theme.Drop(this,new[]{"默认排序","车位 多→少","里程 长→短","名称 A-Z"},612,58,132);sortBox.SelectedIndex=0;sortBox.AccessibleName="赛道排序";
         var resetBtn=(DarkButton)Theme.Btn(this,"\uE7A7",754,57,38,36,ResetFilters,false);resetBtn.Subtle=true;resetBtn.Font=Theme.Icons(10.5f);
         tip.SetToolTip(resetBtn,"重置全部筛选");
@@ -409,22 +425,25 @@ internal sealed class CourseDialog:Form{
             using(var b=new SolidBrush(sel?Color.FromArgb(61,27,35):Theme.Card))e.Graphics.FillRectangle(b,e.Bounds);
             if(sel)using(var b=new SolidBrush(Theme.Accent))e.Graphics.FillRectangle(b,0,e.Bounds.Y,3,e.Bounds.Height);
             int tx=10;
-            var f3Stop=F3Pack.FindStop(t.Key);
+            var race=F1View?F1Calendar.Find(t.Key):null;
+            var f3Stop=race==null?F3Pack.FindStop(t.Key):null;
             bool showF3=f3Stop!=null&&(mode==F3Pack.GroupId||catBox.SelectedIndex==1);
             var fl=Flags.Get(showF3&&string.IsNullOrEmpty(t.Country)?f3Stop.Country:t.Country,20,13);
             if(fl!=null){e.Graphics.DrawImageUnscaled(fl,10,e.Bounds.Y+15);tx=36;}
-            if(showF3){
+            if(showF3||race!=null){
+                bool primary=race!=null||f3Stop.Official2026;
                 int rw=44;
                 Theme.Surface(e.Graphics,new RectangleF(tx,e.Bounds.Y+11,rw,21),
-                    f3Stop.Official2026?Color.FromArgb(182,24,42):Color.FromArgb(44,48,58),
-                    f3Stop.Official2026?Theme.Accent:Theme.Edge,4);
-                Theme.Draw(e.Graphics,f3Stop.Code,Theme.Face(7.8f,true),Theme.Text,tx,e.Bounds.Y+11,rw,21,true);
+                    primary?Color.FromArgb(182,24,42):Color.FromArgb(44,48,58),
+                    primary?Theme.Accent:Theme.Edge,4);
+                Theme.Draw(e.Graphics,race!=null?race.Code:f3Stop.Code,Theme.Face(7.8f,true),Theme.Text,tx,e.Bounds.Y+11,rw,21,true);
                 tx+=rw+6;
             }
-            string rowTitle=showF3?f3Stop.Title:t.Name;
+            string rowTitle=race!=null?race.Title:showF3?f3Stop.Title:t.Name;
             Theme.Draw(e.Graphics,rowTitle,Theme.Face(9.6f,true),sel?Theme.Hot:Theme.Text,tx,e.Bounds.Y+3,Math.Max(40,308-tx),20);
             var subParts=new List<string>();
-            if(showF3)subParts.Add(f3Stop.Subtitle);
+            if(race!=null)subParts.Add(race.Weekend+"  ·  "+race.Hour+":00 正赛");
+            else if(showF3)subParts.Add(f3Stop.Subtitle);
             else{
                 if(!string.IsNullOrEmpty(t.Variant))subParts.Add(t.Variant);
                 if(t.Year>0)subParts.Add(t.Year.ToString());
@@ -433,8 +452,8 @@ internal sealed class CourseDialog:Form{
             Theme.Draw(e.Graphics,string.Join(" · ",subParts),Theme.Face(8.3f),sel?Theme.Text:Theme.Muted,tx,e.Bounds.Y+23,Math.Max(40,308-tx),18);
             string badge=t.Special?"练习":t.Boxes+" 位";
             Theme.Draw(e.Graphics,badge,Theme.Face(8.5f,true),t.Special?Theme.Muted:Theme.Text,312,e.Bounds.Y+3,96,20,true);
-            string subBadge=showF3?(f3Stop.SprintLaps+"/"+f3Stop.FeatureLaps+" 圈"):(t.LocalMod?"Mod":t.Kind=="mod"?"模组":"官方");
-            Theme.Draw(e.Graphics,subBadge,Theme.Face(8f),showF3?Theme.Hot:(t.LocalMod?Theme.Online:Theme.Muted),312,e.Bounds.Y+23,96,17,true);
+            string subBadge=race!=null?(race.SprintHour>0?"冲刺 + 正赛":"正赛 "+race.Laps+" 圈"):showF3?(f3Stop.SprintLaps+"/"+f3Stop.FeatureLaps+" 圈"):(t.LocalMod?"Mod":t.Kind=="mod"?"模组":"官方");
+            Theme.Draw(e.Graphics,subBadge,Theme.Face(8f),race!=null?(race.SprintHour>0?Theme.Hot:Theme.Dim):showF3?Theme.Hot:(t.LocalMod?Theme.Online:Theme.Muted),312,e.Bounds.Y+23,96,17,true);
         };
 
         // Right pane: Graphical Track Detail Card with Flag + Metric Tiles + Tags
@@ -450,6 +469,14 @@ internal sealed class CourseDialog:Form{
 
         tagFlow=Theme.Add(rightCard,new FlowLayoutPanel{BackColor=Theme.Card,AutoScroll=true,WrapContents=true,Padding=new Padding(0)},12,252,320,120);
         DarkScroll.Panel(tagFlow);
+        raceChoice=(DarkButton)Theme.Btn(rightCard,"",14,253,316,35,()=>PickSession(1),false);
+        sprintChoice=(DarkButton)Theme.Btn(rightCard,"",14,294,316,35,()=>PickSession(2),false);
+        trackChoice=(DarkButton)Theme.Btn(rightCard,"仅换赛道  ·  保留日期、时刻与圈数",14,335,316,35,()=>PickSession(0),false);
+        foreach(var btn in new[]{raceChoice,sprintChoice,trackChoice}){
+            btn.Font=Theme.Face(9.1f,true);btn.Visible=false;
+        }
+        tip.SetToolTip(raceChoice,"按赛道当地时间开赛，推荐圈数按 2027 年赛程距离估算，可在比赛流程中调整。");
+        tip.SetToolTip(sprintChoice,"按当地时间设置独立冲刺赛，不会自动开始下一场。");
         key=Theme.LabelAt(rightCard,"",14,382,316,44,8.2f,false,Theme.Muted);key.TextAlign=ContentAlignment.TopLeft;
 
         var cancel=Theme.Btn(this,"取消",689,550,114,46,()=>Close(),false);((DarkButton)cancel).Subtle=true;
@@ -491,6 +518,10 @@ internal sealed class CourseDialog:Form{
     IEnumerable<TrackData> BaseFilteredTracks(){
         string cat=catBox.SelectedIndex>0?CategoryFilters[catBox.SelectedIndex]:"";
         bool onlyMod=modOnly.Selected;
+        if(cat==F1Calendar.Filter){
+            foreach(var t in F1Calendar.Tracks(mode,humans))if(!onlyMod||t.LocalMod)yield return t;
+            yield break;
+        }
         if(cat=="FIA F3 赛历"){
             foreach(var t in F3Pack.ResolvedCalendarTracks()){
                 if(onlyMod&&!t.LocalMod)continue;
@@ -535,7 +566,7 @@ internal sealed class CourseDialog:Form{
                     }else if(facetMode==1&&!CmCatalogUi.TrackHasTag(t,activeFacetKey))continue;
                     else if(facetMode==2&&t.Year.ToString()!=activeFacetKey)continue;
                 }
-                if(!t.MatchesQuery(term))continue;
+                if(F1View?!F1Calendar.Find(t.Key).Matches(t,term):!t.MatchesQuery(term))continue;
                 matched.Add(t);
             }
             int sm=sortBox.SelectedIndex;
@@ -547,18 +578,28 @@ internal sealed class CourseDialog:Form{
                 (IEnumerable<TrackData>)matched;
             foreach(var t in ordered)list.Items.Add(t);
             if(list.Items.Count>0)list.SelectedIndex=start!=null&&list.Items.Contains(start)?list.Items.IndexOf(start):0;
-            count.Text=list.Items.Count+" / "+TrackData.All.Count+" 个布局";
+            count.Text=F1View?"F1 2027    ·    "+list.Items.Count+" / 24 站    ·    "+matched.Count(t=>F1Calendar.Find(t.Key).SprintHour>0)+" 个冲刺周末    ·    赛道当地时间":list.Items.Count+" / "+TrackData.All.Count+" 个布局";
         }finally{list.EndUpdate();searching=false;rail.Sync();}
         UpdateChoice();
     }
+    void PickSession(int index){
+        sessionIndex=index;
+        raceChoice.Selected=index==1;sprintChoice.Selected=index==2;trackChoice.Selected=index==0;
+        raceChoice.Invalidate();sprintChoice.Invalidate();trackChoice.Invalidate();
+        accept.Text=index==1?"套用正赛":index==2?"套用冲刺赛":"仅换赛道";
+    }
     void UpdateChoice(){
         Selected=list.SelectedItem as TrackData;
+        var round=F1View&&Selected!=null?F1Calendar.Find(Selected.Key):null;
+        tagFlow.Visible=round==null;
+        raceChoice.Visible=trackChoice.Visible=round!=null;
+        sprintChoice.Visible=round!=null&&round.SprintHour>0;
+        accept.Text="使用此布局";
         preview.Set(Selected);
         preview.Visible=accept.Enabled=Selected!=null;
         tagFlow.SuspendLayout();
         try{
-            foreach(Control c in tagFlow.Controls)c.Dispose();
-            tagFlow.Controls.Clear();
+            while(tagFlow.Controls.Count>0)tagFlow.Controls[0].Dispose();
             if(Selected==null){
                 flagPic.Image=null;title.Text="无匹配布局";regionMeta.Text=key.Text="";
                 mDist.ValueText=mPits.ValueText=mAi.ValueText="—";
@@ -577,7 +618,19 @@ internal sealed class CourseDialog:Form{
             mPits.ValueText=Selected.Boxes+" 位";
             mAi.ValueText=Selected.Special?"仅练习":"0–"+Selected.AILimit(Math.Min(humans,Selected.HumanLimit));
             mDist.Invalidate();mPits.Invalidate();mAi.Invalidate();
-            var f3=F3Pack.FindStop(Selected.Key);
+            if(round!=null){
+                title.Text=round.Code+"   "+round.Title;
+                regionMeta.Text="2027   "+round.Weekend+"   ·   "+(round.SprintHour>0?"冲刺周末":"大奖赛周末");
+                raceChoice.Text="正赛     "+round.DateText+"     "+round.Hour+":00     ·     "+round.Laps+" 圈";
+                sprintChoice.Text="冲刺     "+round.Day.AddDays(-1).ToString("MM.dd")+"     "+round.SprintHour+":00     ·     "+round.SprintLaps+" 圈";
+                trackChoice.Top=round.SprintHour>0?335:294;
+                key.Text=Selected.Key+"\r\n本机布局  ·  圈数按 2027 年比赛距离估算";
+                tip.SetToolTip(key,Selected.FullName);
+                PickSession(sessionIndex==2&&round.SprintHour==0?1:sessionIndex);
+                return;
+            }
+            tip.SetToolTip(key,null);
+            var f3=mode==F3Pack.GroupId||catBox.SelectedIndex==1?F3Pack.FindStop(Selected.Key):null;
             key.Text=(f3!=null?f3.Code+" · "+f3.Subtitle+" · 推荐冲刺 "+f3.SprintLaps+" 圈 / 主赛 "+f3.FeatureLaps+" 圈\r\n":"")
                 +Selected.Key+(Selected.LocalMod?" · Mod 自动烘焙":"")+(string.IsNullOrEmpty(Selected.Author)?"":" · "+Selected.Author);
 
