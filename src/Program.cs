@@ -10,11 +10,12 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("神力科莎多人AI联机")]
 [assembly:AssemblyProduct("神力科莎多人AI联机")]
-[assembly:AssemblyVersion("6.4.0.0")]
-[assembly:AssemblyFileVersion("6.4.0.0")]
+[assembly:AssemblyVersion("6.5.0.0")]
+[assembly:AssemblyFileVersion("6.5.0.0")]
 internal static class AppFiles {
     internal const string Name="神力科莎多人AI联机";
-    internal const string Version="6.4";
+    internal const string Version="6.5";
+    internal static bool PreviewMode;
 #if QA && CLIENTPACK
     public static readonly bool HostPackage=false;
 #else
@@ -45,13 +46,14 @@ static class Program {
         try{
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.AddMessageFilter(new WheelRouter());
 #if QA
-            if(args.Contains("--ui-test")){using(var win=new Dashboard(true)){win.UiTest();}return File.Exists(Path.Combine(AppFiles.Root,"ui-pass.txt"))?0:1;}
+            if(args.Contains("--ui-test")){AppFiles.PreviewMode=true;using(var win=new Dashboard(true)){win.UiTest();}return File.Exists(Path.Combine(AppFiles.Root,"ui-pass.txt"))?0:1;}
             if(test){
+                AppFiles.PreviewMode=true;
                 using(var r=new Race(AppFiles.HostPackage&&!args.Contains("--driver"),(args.FirstOrDefault(s=>s.StartsWith("--venue="))??"--venue=nls").Substring(8),args.Contains("--pick"),true,true)){
                     r.Start();int code=r.Work.Result;r.Finish().GetAwaiter().GetResult();return code;
                 }
             }
-            if(qa){using(var win=new Dashboard(true)){win.Preview();}return 0;}
+            if(qa){AppFiles.PreviewMode=true;using(var win=new Dashboard(true)){win.Preview();}return 0;}
 #endif
             var prevArg=args.FirstOrDefault(s=>s.StartsWith("--updated-from=",StringComparison.Ordinal));
             if(prevArg!=null){
@@ -78,7 +80,7 @@ static class Program {
                     if(!prepare)MessageBox.Show("同一端已在运行中，请返回已打开的联机窗口。",AppFiles.Name);
                     return 1;
                 }
-                try{Setup.VerifyFast();Updater.CleanupOldBinary();}
+                try{Setup.VerifyFast();Updater.CleanupOldBinary();ProfileSync.SyncOnStart(Path.Combine(AppFiles.Root,"profiles"));}
                 catch(Exception ex){
                     MessageBox.Show("联机组件未通过检查。请重新运行朋友发来的安装包修复，个人设置会保留。\r\n"+ex.Message,AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return 2;

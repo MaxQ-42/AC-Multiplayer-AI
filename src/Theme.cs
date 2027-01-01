@@ -112,9 +112,16 @@ internal sealed class CardPanel:SmoothPanel{
     }
 }
 internal sealed class LogoMark:Control{
-    static readonly Bitmap source=LoadMark();
-    static Bitmap LoadMark(){
-        using(var s=AppFiles.Resource("mark"))using(var img=Image.FromStream(s))return new Bitmap(img);
+    // The normal build names the PNG "mark". A direct /resource:app.png keeps the file name.
+    static readonly Bitmap source=LoadMark("mark")??LoadMark("app.png");
+    static Bitmap LoadMark(string name){
+        using(var s=AppFiles.Resource(name)){
+            if(s==null)return null;
+            try{
+                using(var img=Image.FromStream(s))return new Bitmap(img);
+            }catch(ArgumentException){return null;}
+            catch(System.Runtime.InteropServices.ExternalException){return null;}
+        }
     }
     Bitmap rendered;
     Size renderedSize;
@@ -144,6 +151,11 @@ internal sealed class LogoMark:Control{
     }
     protected override void OnPaint(PaintEventArgs e){
         e.Graphics.Clear(Parent==null?Theme.Side:Parent.BackColor);
+        if(source==null){
+            var form=FindForm();
+            if(form!=null&&form.Icon!=null&&Width>0&&Height>0)e.Graphics.DrawIcon(form.Icon,ClientRectangle);
+            return;
+        }
         EnsureRendered();
         if(rendered!=null)e.Graphics.DrawImageUnscaled(rendered,0,0);
     }
@@ -184,11 +196,14 @@ internal sealed class CarImage:Control{
         if(!Visible&&token!=null){version++;DropImage();ready=false;}
     }
     public bool GarageView;
-    public string Driver="";
+    public string Driver="",ActionHint="";
     public string Position{get{return position;}set{if(position!=value){position=value;Invalidate();}}}
+    bool hover;
     public string PreviewId{get;private set;}
     internal bool PreviewReady{get{return ready;}}
     public CarImage(){decodeTick.Tick+=AdvanceImage;DoubleBuffered=true;ResizeRedraw=true;BackColor=Theme.Side;TabStop=false;}
+    protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);if(!string.IsNullOrEmpty(ActionHint)&&Enabled){hover=true;Invalidate();}}
+    protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hover){hover=false;Invalidate();}}
     public void ShowCar(string car,string skin){
         string id=car+"|"+skin;
         if(token==id)return;
@@ -308,12 +323,19 @@ internal sealed class CarImage:Control{
                     g.FillPolygon(brush,new[]{new Point(Width-66,10),new Point(Width-1,10),new Point(Width-1,38),new Point(Width-76,38)});
                 Theme.Draw(g,assigned?Position:"待选",assigned?Theme.Display(14):Theme.Face(9,true),Theme.Text,Width-65,10,60,28,true);
             }
+            if(!string.IsNullOrEmpty(ActionHint)&&Enabled&&Width>180&&Height>110){
+                int pw=82,ph=24,px=Width-pw-12,py=Height-ph-10;
+                Theme.Surface(g,new RectangleF(px,py,pw,ph),
+                    hover?Color.FromArgb(228,198,40,48):Color.FromArgb(198,16,18,24),
+                    hover?Theme.Accent:Color.FromArgb(160,82,90,108),6);
+                Theme.Draw(g,ActionHint,Theme.Face(8.4f,true),hover?Theme.Text:Color.FromArgb(238,242,250),px,py,pw,ph,true);
+            }
         }
         if(clipped!=null){
             g.Restore(clipped);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             using(var outline=Theme.TopRound(new RectangleF(0.5f,0.5f,Width-1.5f,Height+8),8))
-            using(var pen=new Pen(Theme.CardEdge))g.DrawPath(pen,outline);
+            using(var pen=new Pen(hover&&!string.IsNullOrEmpty(ActionHint)?Theme.Accent:Theme.CardEdge))g.DrawPath(pen,outline);
         }
     }
     void DrawCar(Graphics g,bool quick){

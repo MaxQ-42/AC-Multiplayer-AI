@@ -176,6 +176,7 @@ public partial class RaceSettings {
         bool dynamicGroup=v<0;
         if(dynamicGroup&&GroupStore.Find(id)==null)throw new InvalidDataException("未知赛事");
         string defTrack=TrackData.Default(id);
+        if(!string.IsNullOrEmpty(trackKey)&&TrackData.Find(trackKey)==null)ModCatalog.Refresh();
         if(string.IsNullOrEmpty(trackKey)||TrackData.Find(trackKey)==null)trackKey=defTrack;
         if(id!="silverstone"&&trackKey==tracks[3])trackKey=defTrack;
         currentId=id;SetTrack(Course);
@@ -265,6 +266,7 @@ public partial class RaceSettings {
         string f=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         File.WriteAllText(f,new JavaScriptSerializer().Serialize(this),new UTF8Encoding(false));
         if(File.Exists(path))File.Replace(f,path,null);else File.Move(f,path);
+        ProfileSync.Mirror(path);
     }
     public string Label(string key){var o=schema.First(x=>x.key==key);return o.choices==null?this[key]+o.unit:o.choices[this[key]];}
     public bool Uniform(){return aiCount==0||(this["SkillVar"]+this["AggVar"]+this["SpeedVar"]==0&&strength.Take(aiCount).All(x=>x<0)&&aggression.Take(aiCount).All(x=>x<0));}
@@ -353,6 +355,81 @@ public partial class RaceSettings {
         File.WriteAllText(Path.Combine(dir,"server_cfg.ini"),ini,utf);
         File.WriteAllText(Path.Combine(dir,"entry_list.ini"),list,utf);
         File.WriteAllText(Path.Combine(dir,"extra_cfg.yml"),yml,utf);
+    }
+}
+
+// Durable cross-version local profile persistence (%LocalAppData%\ACRace\UserProfiles).
+// Keeps all saved built-in and custom group presets safe across restarts and version upgrades.
+public static class ProfileSync {
+    static string SharedDir{
+        get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ACRace","UserProfiles");}
+    }
+    static bool AllowedName(string name){
+        if(string.IsNullOrEmpty(name))return false;
+        if(name.Equals("last-group.txt",StringComparison.OrdinalIgnoreCase))return true;
+        if(name.Equals("last-page.txt",StringComparison.OrdinalIgnoreCase))return true;
+        if(name.Equals("custom-groups.json",StringComparison.OrdinalIgnoreCase))return true;
+        if(name.Equals("free.json",StringComparison.OrdinalIgnoreCase))return true;
+        if(RaceSettings.ids.Any(id=>name.Equals(id+".json",StringComparison.OrdinalIgnoreCase)))return true;
+        return Regex.IsMatch(name,@"^custom_[a-z0-9_]{2,32}\.json$",RegexOptions.IgnoreCase);
+    }
+    static void SafeCopy(string src,string dst){
+        Directory.CreateDirectory(Path.GetDirectoryName(dst));
+        string tmp=dst+"."+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp";
+        File.Copy(src,tmp,true);
+        if(File.Exists(dst))File.Replace(tmp,dst,null);else File.Move(tmp,dst);
+        try{File.SetLastWriteTimeUtc(dst,File.GetLastWriteTimeUtc(src));}catch{}
+    }
+    public static void Mirror(string localPath){
+        if(AppFiles.PreviewMode||string.IsNullOrEmpty(localPath)||!File.Exists(localPath))return;
+        try{
+            string profilesRoot=Path.GetFullPath(Path.Combine(AppFiles.Root,"profiles")).TrimEnd('\\')+"\\";
+            string full=Path.GetFullPath(localPath);
+            if(!full.StartsWith(profilesRoot,StringComparison.OrdinalIgnoreCase))return;
+            string name=Path.GetFileName(full);
+            if(!AllowedName(name))return;
+            long cap=name.Equals("custom-groups.json",StringComparison.OrdinalIgnoreCase)?524288L:65536L;
+            if(new FileInfo(full).Length>cap)return;
+            SafeCopy(full,Path.Combine(SharedDir,name));
+        }catch{}
+    }
+    public static void SyncOnStart(string localProfilesDir){
+        if(AppFiles.PreviewMode||string.IsNullOrEmpty(localProfilesDir))return;
+        try{
+            Directory.CreateDirectory(localProfilesDir);
+            Directory.CreateDirectory(SharedDir);
+            // 1. Pull newer or missing user presets from durable LocalAppData store
+            foreach(string src in Directory.GetFiles(SharedDir)){
+                string name=Path.GetFileName(src);
+                if(!AllowedName(name))continue;
+                string dst=Path.Combine(localProfilesDir,name);
+                if(!File.Exists(dst)||File.GetLastWriteTimeUtc(src)>File.GetLastWriteTimeUtc(dst).AddSeconds(1))
+                    SafeCopy(src,dst);
+            }
+            // 2. Push newer local presets back to durable LocalAppData store
+            foreach(string src in Directory.GetFiles(localProfilesDir)){
+                string name=Path.GetFileName(src);
+                if(!AllowedName(name))continue;
+                string dst=Path.Combine(SharedDir,name);
+                if(!File.Exists(dst)||File.GetLastWriteTimeUtc(src)>File.GetLastWriteTimeUtc(dst).AddSeconds(1))
+                    SafeCopy(src,dst);
+            }
+        }catch{}
+    }
+    public static void SyncWindowFile(string localWindowFile){
+        if(AppFiles.PreviewMode||string.IsNullOrEmpty(localWindowFile))return;
+        try{
+            string shared=Path.Combine(SharedDir,"window-53.txt");
+            if(File.Exists(shared)&&(!File.Exists(localWindowFile)||File.GetLastWriteTimeUtc(shared)>File.GetLastWriteTimeUtc(localWindowFile).AddSeconds(1)))
+                SafeCopy(shared,localWindowFile);
+        }catch{}
+    }
+    public static void MirrorWindowFile(string localWindowFile){
+        if(AppFiles.PreviewMode||string.IsNullOrEmpty(localWindowFile)||!File.Exists(localWindowFile))return;
+        try{
+            if(new FileInfo(localWindowFile).Length>256)return;
+            SafeCopy(localWindowFile,Path.Combine(SharedDir,"window-53.txt"));
+        }catch{}
     }
 }
 

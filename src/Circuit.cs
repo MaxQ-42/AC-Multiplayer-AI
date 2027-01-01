@@ -318,8 +318,11 @@ internal sealed class CourseDialog:Form{
     ListBox facetList;
     TextBox filter;
     DarkButton[] facetTabs;
-    ComboBox catBox,sourceBox,sortBox;
-    Label hint,count,title,regionMeta,details,key;
+    DarkButton modOnly;
+    ComboBox catBox,sortBox;
+    Label count,title,regionMeta,key;
+    PictureBox flagPic;
+    MetricCard mDist,mPits,mAi;
     FlowLayoutPanel tagFlow;
     Circuit preview;
     internal TrackData Selected;
@@ -329,56 +332,63 @@ internal sealed class CourseDialog:Form{
     bool searching,buildingFacets;
     int facetMode; // 0=country, 1=tag, 2=year
     readonly int humans;
+    readonly ToolTip tip=new ToolTip{AutoPopDelay=8000,InitialDelay=300};
     internal CourseDialog(TrackData initial,string group,int humanCount=2){
         humans=humanCount;
         mode=group;
         SuspendLayout();
-        LocalAppearance.Window(this,"选择赛道",new Size(1060,624));
+        LocalAppearance.Window(this,"选择赛道",new Size(1056,620));
         AutoScaleMode=AutoScaleMode.None;
         DoubleBuffered=true;
         Theme.Add(this,new Panel{BackColor=Theme.Accent},22,18,4,24);
-        Theme.LabelAt(this,"选择赛道",34,10,240,38,16,true,Theme.Text);
-        count=Theme.LabelAt(this,"",290,16,746,26,9.5f,false,Theme.Dim);
+        Theme.LabelAt(this,"选择赛道",34,10,200,38,16,true,Theme.Text);
+        count=Theme.LabelAt(this,"",250,16,782,26,9.5f,false,Theme.Dim);
         count.TextAlign=ContentAlignment.MiddleRight;
 
-        // Top CM multi-filter toolbar
-        var bar=Theme.PanelAt(this,22,56,336,38);
+        // Streamlined top bar: Search + Category + Sort + icon actions + Mod toggle
+        var bar=Theme.PanelAt(this,22,56,418,38);
         Theme.LabelAt(bar,"\uE721",10,5,22,26,10.5f,false,Theme.Dim).Font=Theme.Icons(10.5f);
-        filter=Theme.Add(bar,new TextBox{ForeColor=Theme.Text,BackColor=Theme.Card,BorderStyle=BorderStyle.None,Font=Theme.Face(10f),AccessibleName="搜索赛道、城市、国家、年份或标签"},38,9,250,22);
-        var prompt=Theme.LabelAt(bar,"搜赛道/国家/城市/年份/标签 (如 f1 2026)",36,4,252,30,9f,false,Theme.Muted);
+        filter=Theme.Add(bar,new TextBox{ForeColor=Theme.Text,BackColor=Theme.Card,BorderStyle=BorderStyle.None,Font=Theme.Face(10f),AccessibleName="搜索赛道、地区、年份或标签"},38,9,332,22);
+        var prompt=Theme.LabelAt(bar,"搜索赛道 / 国家 / 城市 / 标签 (如 f1 2026)",36,4,334,30,9f,false,Theme.Muted);
         prompt.BringToFront();prompt.MouseDown+=(o,e)=>filter.Focus();
-        var clear=Theme.Btn(bar,"清空",290,3,42,30,()=>{filter.Clear();filter.Focus();},false);
-        ((DarkButton)clear).Flat=true;clear.Font=Theme.Face(8.8f);clear.Visible=false;
+        var clear=Theme.Btn(bar,"\uE711",376,3,36,30,()=>{filter.Clear();filter.Focus();},false);
+        ((DarkButton)clear).Flat=true;clear.Font=Theme.Icons(9f);clear.Visible=false;
         Shown+=(o,e)=>{list.Focus();prompt.Visible=filter.TextLength==0;};
         filter.GotFocus+=(o,e)=>prompt.Visible=false;filter.LostFocus+=(o,e)=>prompt.Visible=filter.TextLength==0;
 
-        catBox=Theme.Drop(this,CategoryFilters,368,58,144);catBox.SelectedIndex=0;catBox.AccessibleName="按赛道类别筛选";
-        sourceBox=Theme.Drop(this,new[]{"全部来源","内置精选","本机 Mod"},520,58,118);sourceBox.SelectedIndex=0;sourceBox.AccessibleName="按来源筛选";
-        sortBox=Theme.Drop(this,new[]{"默认排序","车位 多→少","里程 长→短","名称 A-Z"},646,58,128);sortBox.SelectedIndex=0;sortBox.AccessibleName="赛道排序";
-        var resetBtn=(DarkButton)Theme.Btn(this,"重置筛选",782,57,80,36,ResetFilters,false);resetBtn.Subtle=true;resetBtn.Font=Theme.Face(8.8f,true);
-        var rescan=(DarkButton)Theme.Btn(this,"刷新赛道",870,57,84,36,()=>{
+        catBox=Theme.Drop(this,CategoryFilters,450,58,154);catBox.SelectedIndex=0;catBox.AccessibleName="按赛道类别筛选";
+        sortBox=Theme.Drop(this,new[]{"默认排序","车位 多→少","里程 长→短","名称 A-Z"},612,58,132);sortBox.SelectedIndex=0;sortBox.AccessibleName="赛道排序";
+        var resetBtn=(DarkButton)Theme.Btn(this,"\uE7A7",754,57,38,36,ResetFilters,false);resetBtn.Subtle=true;resetBtn.Font=Theme.Icons(10.5f);
+        tip.SetToolTip(resetBtn,"重置全部筛选");
+        var rescan=(DarkButton)Theme.Btn(this,"\uE72C",798,57,38,36,()=>{
             Cursor=Cursors.WaitCursor;
             try{ModCatalog.Refresh();RebuildFacets("");Search(Selected);}finally{Cursor=Cursors.Default;}
-        },false);rescan.Subtle=true;rescan.Font=Theme.Face(8.8f,true);
+        },false);rescan.Subtle=true;rescan.Font=Theme.Icons(10.5f);
+        tip.SetToolTip(rescan,"刷新本机赛道");
+        modOnly=(DarkButton)Theme.Btn(this,"仅 Mod",844,57,100,36,null,false);
+        modOnly.Subtle=true;modOnly.Font=Theme.Face(9f,true);
+        modOnly.Click+=(o,e)=>{modOnly.Selected=!modOnly.Selected;modOnly.Invalidate();RebuildFacets(activeFacetKey);Search(Selected);};
 
-        // Left pane: CM Country / Tag / Year facets
-        var leftCard=Theme.PanelAt(this,22,104,214,480);
-        string[] fTabs={"国家","标签","年份"};
+        // Left pane: Vector Flag Country / Tag / Year facets
+        var leftCard=Theme.PanelAt(this,22,104,210,492);
+        string[] fTabs={"地区","标签","年份"};
+        string[] fIcons={"\uE774","\uE8EC","\uE787"};
         facetTabs=new DarkButton[3];
         for(int i=0;i<3;i++){
             int m=i;
-            var tb=(DarkButton)Theme.Btn(leftCard,fTabs[i],8+i*67,8,63,28,()=>{facetMode=m;UpdateFacetTabs();RebuildFacets("");Search(Selected);},false);
-            tb.Subtle=true;tb.Font=Theme.Face(8.8f,true);facetTabs[i]=tb;
+            var tb=(DarkButton)Theme.Btn(leftCard,fTabs[i],6+i*66,8,62,28,()=>{facetMode=m;UpdateFacetTabs();RebuildFacets("");Search(Selected);},false);
+            tb.Symbol=fIcons[i];tb.Subtle=true;tb.Font=Theme.Face(8.6f,true);facetTabs[i]=tb;
         }
         UpdateFacetTabs();
         facetList=Theme.Add(leftCard,new ListBox{
             AccessibleName="赛道分类列表",Font=Theme.Face(9.1f),DrawMode=DrawMode.OwnerDrawFixed,
             ItemHeight=32,IntegralHeight=false,BorderStyle=BorderStyle.None,BackColor=Theme.Card
-        },4,42,206,432);
+        },4,42,202,444);
         DarkScroll.Attach(facetList);
         facetList.DrawItem+=(o,e)=>{
             if(e.Index<0||e.Index>=facetList.Items.Count)return;
-            CmCatalogUi.DrawFacetRow(e.Graphics,e.Bounds,(CmCatalogUi.FacetItem)facetList.Items[e.Index],(e.State&DrawItemState.Selected)!=0,false);
+            int vm=facetMode==0?1:facetMode==1?2:3;
+            CmCatalogUi.DrawFacetRow(e.Graphics,e.Bounds,(CmCatalogUi.FacetItem)facetList.Items[e.Index],(e.State&DrawItemState.Selected)!=0,vm);
         };
         facetList.SelectedIndexChanged+=(o,e)=>{
             if(buildingFacets)return;
@@ -388,7 +398,7 @@ internal sealed class CourseDialog:Form{
         };
 
         // Middle pane: Track layouts list + CourseRail dark scrollbar
-        var viewport=Theme.Add(this,new Panel{AutoScroll=false,BackColor=Theme.Card},246,104,420,480);
+        var viewport=Theme.Add(this,new Panel{AutoScroll=false,BackColor=Theme.Card},242,104,420,492);
         list=Theme.Add(viewport,new CourseList{AccessibleName="赛道布局列表",Font=Theme.Face(9.6f),DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=44,IntegralHeight=false,BorderStyle=BorderStyle.None,BackColor=Theme.Card},0,0,viewport.Width+SystemInformation.VerticalScrollBarWidth,viewport.Height);
         rail=Theme.Add(this,new CourseRail(list),viewport.Right,viewport.Top,17,viewport.Height);
         Shown+=(o,e)=>rail.Sync();
@@ -398,35 +408,38 @@ internal sealed class CourseDialog:Form{
             bool sel=(e.State&DrawItemState.Selected)!=0;
             using(var b=new SolidBrush(sel?Color.FromArgb(61,27,35):Theme.Card))e.Graphics.FillRectangle(b,e.Bounds);
             if(sel)using(var b=new SolidBrush(Theme.Accent))e.Graphics.FillRectangle(b,0,e.Bounds.Y,3,e.Bounds.Height);
-            Theme.Draw(e.Graphics,t.Name,Theme.Face(9.6f,true),sel?Theme.Hot:Theme.Text,12,e.Bounds.Y+3,288,20);
+            int tx=10;
+            var fl=Flags.Get(t.Country,20,13);
+            if(fl!=null){e.Graphics.DrawImageUnscaled(fl,10,e.Bounds.Y+15);tx=36;}
+            Theme.Draw(e.Graphics,t.Name,Theme.Face(9.6f,true),sel?Theme.Hot:Theme.Text,tx,e.Bounds.Y+3,286-tx+10,20);
             var subParts=new List<string>();
             if(!string.IsNullOrEmpty(t.Variant))subParts.Add(t.Variant);
-            if(!string.IsNullOrEmpty(t.CountryCN)&&t.CountryCN!="其他地区")subParts.Add(t.CountryCN);
             if(t.Year>0)subParts.Add(t.Year.ToString());
             if(!string.IsNullOrEmpty(t.Distance))subParts.Add(t.Distance);
-            Theme.Draw(e.Graphics,string.Join(" · ",subParts),Theme.Face(8.3f),sel?Theme.Text:Theme.Muted,12,e.Bounds.Y+23,288,18);
+            Theme.Draw(e.Graphics,string.Join(" · ",subParts),Theme.Face(8.3f),sel?Theme.Text:Theme.Muted,tx,e.Bounds.Y+23,286-tx+10,18);
             string badge=t.Special?"练习":t.Boxes+" 位";
-            Theme.Draw(e.Graphics,badge,Theme.Face(8.5f,true),t.Special?Theme.Muted:Theme.Text,306,e.Bounds.Y+3,104,20,true);
-            string subBadge=t.LocalMod?"Mod":t.Kind=="mod"?"模组":"内置";
-            Theme.Draw(e.Graphics,subBadge,Theme.Face(8f),t.LocalMod?Theme.Online:Theme.Muted,306,e.Bounds.Y+23,104,17,true);
+            Theme.Draw(e.Graphics,badge,Theme.Face(8.5f,true),t.Special?Theme.Muted:Theme.Text,312,e.Bounds.Y+3,96,20,true);
+            string subBadge=t.LocalMod?"Mod":t.Kind=="mod"?"模组":"官方";
+            Theme.Draw(e.Graphics,subBadge,Theme.Face(8f),t.LocalMod?Theme.Online:Theme.Muted,312,e.Bounds.Y+23,96,17,true);
         };
-        Theme.LabelAt(this,"单击预览，双击使用。左侧可按国家 / Tag / 年份筛选，支持空格多词搜索。",22,592,660,22,8.8f,false,Theme.Muted);
 
-        // Right pane: CM preview, metadata & clickable tags
-        var rightCard=Theme.PanelAt(this,694,104,344,424);
-        preview=Theme.Add(rightCard,new Circuit{ReadOnlyPreview=true,Cursor=Cursors.Default,TabStop=false,AccessibleRole=AccessibleRole.Graphic},0,0,344,114);
-        title=Theme.LabelAt(rightCard,"",14,124,316,28,12f,true,Theme.Text);
-        regionMeta=Theme.LabelAt(rightCard,"",14,152,316,22,8.9f,false,Theme.Dim);
-        details=Theme.LabelAt(rightCard,"",14,178,316,24,9.6f,true,Theme.Text);
-        Theme.Line(rightCard,14,208,316);
-        Theme.LabelAt(rightCard,"标签（点击可按该 Tag 筛选）",14,216,316,18,8.3f,false,Theme.Muted);
-        tagFlow=Theme.Add(rightCard,new FlowLayoutPanel{BackColor=Theme.Card,AutoScroll=true,WrapContents=true,Padding=new Padding(0)},12,236,320,56);
+        // Right pane: Graphical Track Detail Card with Flag + Metric Tiles + Tags
+        var rightCard=Theme.PanelAt(this,689,104,344,436);
+        preview=Theme.Add(rightCard,new Circuit{ReadOnlyPreview=true,Cursor=Cursors.Default,TabStop=false,AccessibleRole=AccessibleRole.Graphic},0,0,344,120);
+        title=Theme.LabelAt(rightCard,"",14,128,316,28,11.8f,true,Theme.Text);
+        flagPic=Theme.Add(rightCard,new PictureBox{SizeMode=PictureBoxSizeMode.CenterImage,BackColor=Theme.Card},14,160,22,15);
+        regionMeta=Theme.LabelAt(rightCard,"",42,157,288,22,8.9f,false,Theme.Dim);
+
+        mDist=Theme.Add(rightCard,new MetricCard{Glyph="\uE809",Caption="单圈长度"},14,190,101,50);
+        mPits=Theme.Add(rightCard,new MetricCard{Glyph="\uE804",Caption="发车位"},121,190,101,50);
+        mAi=Theme.Add(rightCard,new MetricCard{Glyph="\uE716",Caption="AI 上限"},228,190,102,50);
+
+        tagFlow=Theme.Add(rightCard,new FlowLayoutPanel{BackColor=Theme.Card,AutoScroll=true,WrapContents=true,Padding=new Padding(0)},12,252,320,120);
         DarkScroll.Panel(tagFlow);
-        hint=Theme.LabelAt(rightCard,"",14,298,316,58,8.9f,false,Theme.Dim);hint.TextAlign=ContentAlignment.TopLeft;
-        key=Theme.LabelAt(rightCard,"",14,362,316,54,8.5f,false,Theme.Muted);key.TextAlign=ContentAlignment.TopLeft;
+        key=Theme.LabelAt(rightCard,"",14,382,316,44,8.2f,false,Theme.Muted);key.TextAlign=ContentAlignment.TopLeft;
 
-        var cancel=Theme.Btn(this,"取消",694,538,114,46,()=>Close(),false);((DarkButton)cancel).Subtle=true;
-        accept=Theme.Btn(this,"使用此布局",820,538,218,46,Choose,true);
+        var cancel=Theme.Btn(this,"取消",689,550,114,46,()=>Close(),false);((DarkButton)cancel).Subtle=true;
+        accept=Theme.Btn(this,"使用此布局",815,550,218,46,Choose,true);
         AcceptButton=accept;CancelButton=cancel;
 
         list.SelectedIndexChanged+=(o,e)=>{if(!searching)UpdateChoice();};
@@ -438,7 +451,6 @@ internal sealed class CourseDialog:Form{
         };
         filter.TextChanged+=(o,e)=>{clear.Visible=filter.TextLength>0;Search(Selected);};
         catBox.SelectedIndexChanged+=(o,e)=>{RebuildFacets(activeFacetKey);Search(Selected);};
-        sourceBox.SelectedIndexChanged+=(o,e)=>{RebuildFacets(activeFacetKey);Search(Selected);};
         sortBox.SelectedIndexChanged+=(o,e)=>Search(Selected);
 
         RebuildFacets("");
@@ -450,19 +462,17 @@ internal sealed class CourseDialog:Form{
     void ResetFilters(){
         searching=true;
         try{
-            filter.Clear();catBox.SelectedIndex=0;sourceBox.SelectedIndex=0;sortBox.SelectedIndex=0;
-            activeFacetKey="";
+            filter.Clear();catBox.SelectedIndex=0;sortBox.SelectedIndex=0;
+            modOnly.Selected=false;modOnly.Invalidate();activeFacetKey="";
         }finally{searching=false;}
-        RebuildFacets("");
-        Search(Selected);
+        RebuildFacets("");Search(Selected);
     }
     IEnumerable<TrackData> BaseFilteredTracks(){
         string cat=catBox.SelectedIndex>0?CategoryFilters[catBox.SelectedIndex]:"";
-        int srcMode=sourceBox.SelectedIndex;
+        bool onlyMod=modOnly.Selected;
         foreach(var t in TrackData.All){
             if(!t.LocalMod&&t.Kind=="mod"&&t.Key==TrackData.Default("silverstone")&&mode!="silverstone")continue;
-            if(srcMode==1&&t.LocalMod)continue;
-            if(srcMode==2&&!t.LocalMod)continue;
+            if(onlyMod&&!t.LocalMod)continue;
             if(cat.Length>0&&!string.Equals(t.Category,cat,StringComparison.OrdinalIgnoreCase))continue;
             yield return t;
         }
@@ -507,7 +517,7 @@ internal sealed class CourseDialog:Form{
                 (IEnumerable<TrackData>)matched;
             foreach(var t in ordered)list.Items.Add(t);
             if(list.Items.Count>0)list.SelectedIndex=start!=null&&list.Items.Contains(start)?list.Items.IndexOf(start):0;
-            count.Text="显示 "+list.Items.Count+" / "+TrackData.All.Count+" 个赛道布局";
+            count.Text=list.Items.Count+" / "+TrackData.All.Count+" 个布局";
         }finally{list.EndUpdate();searching=false;rail.Sync();}
         UpdateChoice();
     }
@@ -520,35 +530,40 @@ internal sealed class CourseDialog:Form{
             foreach(Control c in tagFlow.Controls)c.Dispose();
             tagFlow.Controls.Clear();
             if(Selected==null){
-                title.Text="没有匹配的布局";regionMeta.Text=details.Text=key.Text="";
-                hint.Text="尝试点击「重置筛选」或更换关键词。";return;
+                flagPic.Image=null;title.Text="无匹配布局";regionMeta.Text=key.Text="";
+                mDist.ValueText=mPits.ValueText=mAi.ValueText="—";
+                mDist.Invalidate();mPits.Invalidate();mAi.Invalidate();return;
             }
             title.Text=Selected.FullName;
+            flagPic.Image=Flags.Get(Selected.Country,22,15);
             var rParts=new List<string>();
             if(!string.IsNullOrEmpty(Selected.CountryCN))rParts.Add(Selected.CountryCN);
             if(!string.IsNullOrEmpty(Selected.City))rParts.Add(Selected.City);
-            if(Selected.Year>0)rParts.Add(Selected.Year+" 年");
+            if(Selected.Year>0)rParts.Add(Selected.Year.ToString());
             if(!string.IsNullOrEmpty(Selected.Category))rParts.Add(Selected.Category);
-            regionMeta.Text=string.Join("  ·  ",rParts);
-            details.Text=(Selected.Distance.Length==0?"":Selected.Distance+"  ·  ")+(Selected.Special?"自由练习 · 最多 "+Selected.HumanLimit+" 人":Selected.Boxes+" 车位 · "+Math.Min(humans,Selected.HumanLimit)+" 真人 + 0–"+Selected.AILimit(Math.Min(humans,Selected.HumanLimit))+" AI");
-            hint.Text=Selected.Special?"此布局缺少 AI 路线或为练习布局，仅支持自由练习/纯真人。":Selected.LocalMod?"自动识别的本机 Mod 赛道。首次开房将自动烘焙 AI 物理并缓存，下次秒开。":"超出车位数时优先减少 AI。真人数超出上限时也会调低。";
-            key.Text="布局编号："+Selected.Key+(string.IsNullOrEmpty(Selected.Author)?"":"\r\n作者："+Selected.Author);
+            regionMeta.Text=string.Join(" · ",rParts);
+
+            mDist.ValueText=Selected.Distance.Length==0?"—":Selected.Distance;
+            mPits.ValueText=Selected.Boxes+" 位";
+            mAi.ValueText=Selected.Special?"仅练习":"0–"+Selected.AILimit(Math.Min(humans,Selected.HumanLimit));
+            mDist.Invalidate();mPits.Invalidate();mAi.Invalidate();
+            key.Text=Selected.Key+(Selected.LocalMod?" · Mod 自动烘焙":"")+(string.IsNullOrEmpty(Selected.Author)?"":"\r\n"+Selected.Author);
+
             if(Selected.Tags!=null){
-                foreach(string raw in Selected.Tags.Take(10)){
+                foreach(string raw in Selected.Tags.Take(12)){
                     string s=CmCatalogUi.CleanTag(raw);
                     if(s.Length<2||s.Length>24)continue;
                     var pill=new DarkButton{
                         Text=s,Subtle=true,Font=Theme.Face(8.1f),Height=22,
-                        Width=Math.Min(120,Math.Max(42,TextRenderer.MeasureText(s,Theme.Face(8.1f)).Width+14)),
+                        Width=Math.Min(118,Math.Max(42,TextRenderer.MeasureText(s,Theme.Face(8.1f)).Width+14)),
                         Margin=new Padding(2)
                     };
                     string captured=s;
                     pill.Click+=(o,e)=>{
                         facetMode=1;UpdateFacetTabs();
                         RebuildFacets(captured);
-                        if(!string.Equals(activeFacetKey,captured,StringComparison.OrdinalIgnoreCase)){
-                            filter.Text=captured;
-                        }else Search(Selected);
+                        if(!string.Equals(activeFacetKey,captured,StringComparison.OrdinalIgnoreCase))filter.Text=captured;
+                        else Search(Selected);
                     };
                     tagFlow.Controls.Add(pill);
                 }

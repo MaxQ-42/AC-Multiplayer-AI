@@ -267,16 +267,9 @@ partial class Dashboard {
         opponentList.SelectedChanged+=SelectBot;
 
         var detail=aiEditor=Theme.PanelAt(p,535,0,421,414);
-        botPhoto=Put(detail,new CarImage{GarageView=true,Cursor=Cursors.Hand},0,0,421,166);
-        tooltip.SetToolTip(botPhoto,"点击切换并锁定下一套涂装。");
-        botPhoto.Click+=(o,e)=>{
-            if(!skipBotEvents&&botSkins.Length>0){
-                int k=Array.IndexOf(botSkins,botPlan.Skins[settings.humanCount+botIndex]);
-                botSkin.SelectedIndex=(k+1)%botSkins.Length+1;
-            }
-        };
-        L(detail,"AI 车型",14,170,130,28,9.5f,true,Theme.Dim);
-        var findBot=B(detail,"搜索",226,170,66,28,()=>{
+        botPhoto=Put(detail,new CarImage{GarageView=true,ActionHint="更换车辆",Cursor=Cursors.Hand},0,0,421,166);
+        tooltip.SetToolTip(botPhoto,"点击打开车库选择 AI 车型（支持品牌/地区/标签筛选）");
+        Action pickBotCar=()=>{
             if(skipBotEvents||Id=="silverstone"||ids==null||ids.Length==0)return;
             string cur=botPlan!=null?botPlan.Models[settings.humanCount+botIndex]:ids[0];
             using(var dlg=new CarPickerDialog(ids,cur,"为 AI "+(botIndex+1).ToString("00")+" 选择车型")){
@@ -284,9 +277,12 @@ partial class Dashboard {
                 settings.aiModels[botIndex]=dlg.Selected;
                 settings.aiSkins[botIndex]=null;BotChanged();
             }
-        });
-        ((DarkButton)findBot).Subtle=true;findBot.Font=Face(9f);
-        tooltip.SetToolTip(findBot,"按关键词搜索车型（支持本机全部官方车与 Mod 车）");
+        };
+        botPhoto.Click+=(o,e)=>pickBotCar();
+        L(detail,"AI 车型",14,170,110,28,9.5f,true,Theme.Dim);
+        var findBot=ActionButton(detail,"车库选车",198,170,94,28,pickBotCar,"\uE804");
+        findBot.Subtle=true;findBot.Font=Face(8.8f,true);
+        tooltip.SetToolTip(findBot,"按品牌 / 国旗 / 年份 / 标签快速选车");
         autoBot=B(detail,"本车自动",299,170,108,28,()=>{
             settings.aiModels[botIndex]=settings.aiSkins[botIndex]=null;BotChanged();
         });

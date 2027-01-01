@@ -17,7 +17,7 @@ partial class Dashboard:Form{
         "练习和排位设为 0 即直接进入正赛。手动发车时关闭倒序加赛。",
         "损伤与消耗为 0 时关闭。100% 对应常规倍率。",
         "这里管理全房许可。房主使用手动挡预设，车手使用自己的本机设置。",
-        "车手可选同款。点击车辆预览可切换到下一套涂装。",
+        "车手可选同款。点击车辆预览或「选车」可直接进入 CM 车库。",
         "进入赛道后请保留联机窗口。全员发车后可原地重赛。",
         "本机画质和天气风格只对自己生效。安装包仅私发给参赛车手。"
     };
@@ -41,7 +41,9 @@ partial class Dashboard:Form{
     Label emptyAI;
     Button nextDrivers;
     int rememberAI=-1;
+    System.Windows.Forms.Timer autoSaveTick;
     string LastUsed{get{return Path.Combine(AppFiles.Root,"profiles","last-group.txt");}}
+    string LastPageFile{get{return Path.Combine(AppFiles.Root,"profiles","last-page.txt");}}
 
     readonly ToolTip tooltip=new ToolTip{AutoPopDelay=11000,InitialDelay=500,ReshowDelay=200};
     ComboBox pick;
@@ -72,7 +74,46 @@ partial class Dashboard:Form{
             TextAlign=HorizontalAlignment.Center},x,y,w,28);
     }
     void Try(Action a){try{a();}catch(Exception e){MessageBox.Show(this,e.Message,AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Information);}}
-    void Edited(){if(busy)return;dirty=true;UpdateLabels();SyncStatus();}
+    void Edited(){if(busy)return;dirty=true;UpdateLabels();SyncStatus();ScheduleAutoSave();}
+    void ScheduleAutoSave(){
+        if(preview||!full||busy)return;
+        if(autoSaveTick==null){
+            autoSaveTick=new System.Windows.Forms.Timer{Interval=650};
+            autoSaveTick.Tick+=(o,e)=>{
+                autoSaveTick.Stop();
+                if(!IsDisposed&&dirty&&!busy&&!preview)try{SaveHereSilent();}catch{}
+            };
+        }
+        autoSaveTick.Stop();
+        autoSaveTick.Start();
+    }
+    void SaveLastGroup(){
+        if(preview)return;
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(LastUsed));
+            File.WriteAllText(LastUsed,Id,new System.Text.UTF8Encoding(false));
+            ProfileSync.Mirror(LastUsed);
+        }catch{}
+    }
+    void SaveLastPage(int page){
+        if(preview||!full||page<0||page>8||page==7)return;
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(LastPageFile));
+            File.WriteAllText(LastPageFile,page.ToString(),new System.Text.UTF8Encoding(false));
+            ProfileSync.Mirror(LastPageFile);
+        }catch{}
+    }
+    void FlushAutoSave(){
+        if(autoSaveTick!=null)autoSaveTick.Stop();
+        if(preview||!full||!dirty)return;
+        try{SaveHereSilent();}catch{}
+    }
+    void SaveHereSilent(){
+        CommitInputs();ControlRoom.ValidateRoom(settings,Id);
+        settings.Save(RaceSettings.Profile(Id));
+        SaveLastGroup();
+        dirty=false;UpdateLabels();SyncStatus();status.Text="已自动保存";
+    }
     void UpdateLabels(){
         if(!full)return;
         if(lap.Value!=settings["Laps"]){bool b=busy;busy=true;lap.Value=settings["Laps"];busy=b;}
@@ -95,6 +136,7 @@ partial class Dashboard:Form{
         status.Text=dirty?"● 未保存":"已保存";
         status.ForeColor=dirty?mint:Theme.Muted;
         UpdateSaveGroupButtons();
+        if(dirty&&!busy&&!preview)ScheduleAutoSave();
     }
     void UpdateSaveGroupButtons(){
         bool showDyn=full&&GroupStore.IsDynamic(Id);
@@ -157,7 +199,7 @@ partial class Dashboard:Form{
             humans.Commit();count.Commit();lap.Commit();
         }
     }
-    void SaveHere(){CommitInputs();ControlRoom.ValidateRoom(settings,Id);settings.Save(RaceSettings.Profile(Id));File.WriteAllText(LastUsed,Id);dirty=false;UpdateLabels();SyncStatus();status.Text="已保存";}
+    void SaveHere(){CommitInputs();ControlRoom.ValidateRoom(settings,Id);settings.Save(RaceSettings.Profile(Id));SaveLastGroup();dirty=false;UpdateLabels();SyncStatus();status.Text="已保存";}
     bool Confirm(){
         CommitInputs();
         if(!dirty)return true;
@@ -205,13 +247,9 @@ partial class Dashboard:Form{
     void SaveCurrentAsGroup(){
         CommitInputs();
         var lineup=CurrentLineupModels();
-        using(var dlg=new SaveGroupDialog(SuggestGroupName(lineup),settings.Course.FullName,lineup,GroupName)){
+        using(var dlg=new SaveGroupDialog(SuggestGroupName(lineup),settings.Course.FullName,lineup,Id)){
             if(dlg.ShowDialog(this)!=DialogResult.OK||dlg.ResultGroup==null)return;
-            var allCustom=GroupStore.LoadCustom().Select(g=>new GroupEntry{
-                id=g.id,name=g.name,defaultTrack=g.id==dlg.ResultGroup.id?settings.trackKey:g.defaultTrack,
-                cars=(g.cars??new string[0]).ToArray()
-            }).ToList();
-            GroupStore.SaveCustom(allCustom);
+            GroupStore.UpdateCustomGroup(dlg.ResultGroup.id,dlg.ResultGroup.name,settings.trackKey,dlg.ResultGroup.cars);
             if(dlg.SaveRaceConfig){
                 var copy=RaceSettings.ReadString(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(settings));
                 copy.ForRoom(dlg.ResultGroup.id);
@@ -219,13 +257,14 @@ partial class Dashboard:Form{
             }
             ReloadGroups(dlg.ResultGroup.id);
             settings=RaceSettings.Load(Id);
-            File.WriteAllText(LastUsed,Id);
+            SaveLastGroup();
             dirty=false;rememberAI=-1;
             RefreshForm();
-            Notify("已保存新比赛组别「"+dlg.ResultGroup.name+"」并自动切换。");
+            Notify("已保存比赛组别「"+dlg.ResultGroup.name+"」至本机持久目录。");
         }
     }
     void OpenGroupManager(){
+        FlushAutoSave();
         if(!Confirm())return;
         using(var dlg=new GroupManagerDialog(CurrentLineupModels(),settings.trackKey)){
             dlg.ShowDialog(this);
@@ -233,6 +272,7 @@ partial class Dashboard:Form{
                 string target=dlg.ActivateGroupId??Id;
                 ReloadGroups(target);
                 settings=RaceSettings.Load(Id);
+                SaveLastGroup();
                 dirty=false;rememberAI=-1;
                 RefreshForm();
             }
@@ -250,14 +290,16 @@ partial class Dashboard:Form{
     }
     void OpenUpdater(){
         CommitInputs();
+        FlushAutoSave();
         if(full&&dirty&&!Confirm())return;
         Updater.OpenDialog(this,active,m=>{
             if(!IsDisposed&&updateBadge!=null){
                 updateBadge.Text="↑ "+m.version;
+                updateBadge.ForeColor=Theme.Hot;updateBadge.Font=Face(9.2f,true);
                 updateBadge.Visible=true;
                 if(arrangeHeader!=null)arrangeHeader();
             }
-        },()=>{done=true;Close();});
+        },()=>{SaveLastGroup();SaveLastPage(pg);done=true;Close();});
     }
     async void SilentUpdateCheck(){
         if(preview)return;
@@ -267,6 +309,7 @@ partial class Dashboard:Form{
             var m=await Task.Run(()=>Updater.CheckNow(cfg,CancellationToken.None));
             if(!IsDisposed&&Updater.IsNewer(m.version,AppFiles.Version)&&updateBadge!=null){
                 updateBadge.Text="↑ "+m.version;
+                updateBadge.ForeColor=Theme.Hot;updateBadge.Font=Face(9.2f,true);
                 updateBadge.Visible=true;
                 if(arrangeHeader!=null)arrangeHeader();
             }
@@ -322,8 +365,8 @@ partial class Dashboard:Form{
         var names=new string[0];
         for(int i=0;i<2;i++){
             bool mine=i==0;var box=Theme.PanelAt(p,i*486,0,470,346);
-            cars[i]=Put(box,new CarImage{GarageView=true,Driver=mine?"房主    /    01":"车手    /    02",Cursor=Cursors.Hand},0,0,470,210);
-            tooltip.SetToolTip(cars[i],"点击切换下一套涂装");
+            cars[i]=Put(box,new CarImage{GarageView=true,ActionHint="更换车辆",Driver=mine?"房主    /    01":"车手    /    02",Cursor=Cursors.Hand},0,0,470,210);
+            tooltip.SetToolTip(cars[i],"点击打开车库选车（支持品牌徽标、国旗地区、年份与标签筛选）");
             if(!mine){
                 guestCard=box;
                 invite=Put(p,new DarkCheck{Text="由朋友选车和发车位",Font=Face(9.6f,true),ForeColor=text,Cursor=Cursors.Hand},716,360,240,38);
@@ -334,15 +377,15 @@ partial class Dashboard:Form{
                     dirty=true;RefreshForm();
                 };
             }
-            var sel=Drop(box,names,17,214,394);sel.AccessibleName=mine?"房主车型":"车手车型";sel.DropDownWidth=439;sel.Font=Face(10.5f,true);sel.ItemHeight=30;
-            var findBtn=ActionButton(box,"",417,214,35,33,()=>PickCarWithSearch(mine),"\uE721");
-            findBtn.Subtle=true;findBtn.AccessibleName=mine?"搜索房主车型":"搜索车手车型";
-            tooltip.SetToolTip(findBtn,"搜索车型（支持本机全部官方车与 Mod 车）");
+            var sel=Drop(box,names,17,214,352);sel.AccessibleName=mine?"房主车型":"车手车型";sel.DropDownWidth=439;sel.Font=Face(10.5f,true);sel.ItemHeight=30;
+            var findBtn=ActionButton(box,"选车",375,214,78,33,()=>PickCarWithSearch(mine),"\uE804");
+            findBtn.Subtle=true;findBtn.Font=Face(9f,true);findBtn.AccessibleName=mine?"打开房主车库选车":"打开车手车库选车";
+            tooltip.SetToolTip(findBtn,"打开 CM 风格车库（品牌徽标 / 国旗地区 / 年份 / 标签）");
             if(mine)searchHostCar=findBtn;else searchGuestCar=findBtn;
             L(box,"车辆涂装",18,255,180,22,8.8f,false,Theme.Muted);
             slots[i]=L(box,"发车位",352,255,104,22,8.8f,false,Theme.Muted);
             var paint=Drop(box,new string[0],17,282,314);paint.AccessibleName=mine?"房主涂装":"车手涂装";paint.DropDownWidth=395;
-            cars[i].Click+=(o,e)=>{if(paint.Enabled&&paint.Items.Count>0)paint.SelectedIndex=(paint.SelectedIndex+1)%paint.Items.Count;};
+            cars[i].Click+=(o,e)=>{if(Id!="silverstone"&&(mine||!invite.Checked))PickCarWithSearch(mine);};
             if(mine)hostPaint=paint;else guestPaint=paint;
             paint.SelectedIndexChanged+=(o,e)=>{
                 if(busy||paint.SelectedIndex<0||Id=="silverstone")return;
@@ -424,6 +467,12 @@ partial class Dashboard:Form{
         own.Enabled=hostPaint.Enabled=free;
         if(searchHostCar!=null)searchHostCar.Enabled=free;
         if(searchGuestCar!=null)searchGuestCar.Enabled=free&&!invite.Checked&&!single;
+        string hHint=free?"更换车辆":"";
+        if(cars[0].ActionHint!=hHint){cars[0].ActionHint=hHint;cars[0].Invalidate();}
+        cars[0].Cursor=free?Cursors.Hand:Cursors.Default;
+        string gHint=(free&&!invite.Checked&&!single)?"更换车辆":"";
+        if(cars[1].ActionHint!=gHint){cars[1].ActionHint=gHint;cars[1].Invalidate();}
+        cars[1].Cursor=(free&&!invite.Checked&&!single)?Cursors.Hand:Cursors.Default;
         pos1.Enabled=grid&&(free||!dual);
         swapCars.Enabled=free&&!invite.Checked;
         firstPair.Enabled=midPair.Enabled=lastPair.Enabled=grid&&free&&!invite.Checked;
@@ -513,7 +562,7 @@ partial class Dashboard:Form{
             if(settings.Course.Special)return "此布局仅供自由练习。切换到环赛布局后可设置 AI 和正赛圈数。";
             if(settings.humanCount==1)return "单人模式无需等待朋友。确认车辆和发车位后，点「开房并进入」。";
             if(invite.Checked)return "点「开房等选车」后，让朋友点「加入朋友」确认车型和发车位，双方会自动入场。";
-            return "确认阵容后点「开房并进入」，再让朋友点「加入朋友」。";
+            return "① 点击赛道图或车辆图选车图   →   ② 点「开房并进入」   →   ③ 朋友点「加入朋友」";
         }
     }
     bool blocked{get{return pending||applying||restarting||closing||asking;}}
@@ -594,6 +643,7 @@ partial class Dashboard:Form{
             head.Text=heads[page];
             tip.Text=page==1?DriverMessage():tips[page];clear.Visible=page==2;unify.Visible=page==0||page==1;
             UpdateSaveGroupButtons();
+            if(arranged&&!preview&&page!=7)SaveLastPage(page);
             SyncStatus();
         }finally{
             if(workPane!=null)workPane.ResumeLayout(false);ResumeLayout(false);
@@ -744,6 +794,7 @@ partial class Dashboard:Form{
         asking=true;if(current!=null)current.PauseEntry=true;
         try{
             if(!ConfirmEnd(true))return;
+            if(full){FlushAutoSave();SaveLastGroup();SaveLastPage(pg);}
             if(full&&!Confirm())return;
             closing=true;asking=false;Enabled=false;SyncStatus();
             await Disconnect();done=true;
@@ -759,25 +810,27 @@ partial class Dashboard:Form{
         var t=settings.Course;settings=RaceSettings.Defaults(Id);settings.SetTrack(t);dirty=true;RefreshForm();
     }
     void LocalPanel(Panel p){
-        string[] titles={"本机画质","天气与雾效","比赛预设与内容","在线更新与分享"};
-        string[] about={"","检查 Pure 联机天气覆盖，保留原始设置的备份。","管理当前组别参数，或随时刷新本机新增的官方与 Mod 车图。","双端通用程序，支持从 GitHub 一键热更新（~0.6 MB），保留所有数据。"};
+        string[] titles={"本机画质","天气与雾效","预设与本机车图","在线更新与分享"};
+        string[] glyphs={"\uE7F4","\uE753","\uE8F1","\uE895"};
+        string[] about={"","一键排查 Pure 联机雾效并自动备份。","导入导出当前预设，或刷新新装 Mod 车图。","点击「检查更新」秒级同步新版；首次联机私发安装包。"};
         for(int i=0;i<4;i++){
             var c=Theme.PanelAt(p,(i%2)*486,i/2*213,470,201);
-            L(c,titles[i],20,12,360,38,13,true);
-            var desc=L(c,about[i],20,52,428,64,10,false,sub);
+            var ic=L(c,glyphs[i],20,17,24,28,13,false,Theme.Hot);ic.Font=Theme.Icons(13);
+            L(c,titles[i],48,12,340,38,13,true);
+            var desc=L(c,about[i],20,54,428,58,9.8f,false,sub);
             if(i==0){
                 vid=desc;vid.Text=VideoSettings.Summary();
                 var b=B(c,"调整本机画质",20,136,428,40,()=>{VideoSettings.Open(this);vid.Text=VideoSettings.Summary();});((DarkButton)b).Subtle=true;
             }else if(i==1){var b=B(c,"检查或恢复雾效",20,136,428,40,()=>Visibility.Open(this));((DarkButton)b).Subtle=true;}
             else if(i==2){
                 var b1=B(c,"导入",20,136,96,40,LoadFromFile);var b2=B(c,"导出",124,136,96,40,Export);var b3=B(c,"恢复默认",228,136,102,40,ResetRace);
-                var b4=B(c,"刷新车图",338,136,110,40,()=>{Cursor=Cursors.WaitCursor;try{ModCatalog.Refresh();loadedTrack=null;RefreshForm();Notify("已刷新本机内容："+Garage.All.Count+" 辆车 · "+TrackData.All.Count+" 个赛道布局。");}finally{Cursor=Cursors.Default;}});
+                var b4=B(c,"刷新车图",338,136,110,40,()=>{Cursor=Cursors.WaitCursor;try{ModCatalog.Refresh();loadedTrack=null;RefreshForm();Notify("已刷新："+Garage.All.Count+" 辆车 · "+TrackData.All.Count+" 个赛道布局");}finally{Cursor=Cursors.Default;}});
                 ((DarkButton)b1).Subtle=((DarkButton)b2).Subtle=((DarkButton)b3).Subtle=((DarkButton)b4).Subtle=true;
             }else{
-                B(c,"导出安装包",20,136,110,40,()=>AppFiles.ExportGuest(this),true);
-                var upd=B(c,"在线更新",138,136,102,40,OpenUpdater);((DarkButton)upd).Subtle=true;
-                var b=B(c,"连接设置",248,136,96,40,()=>NetworkDialog.Open(this));((DarkButton)b).Subtle=true;
-                var link=B(c,"快捷方式",352,136,96,40,()=>AppFiles.Shortcut(this));((DarkButton)link).Subtle=true;
+                var upd=ActionButton(c,"检查更新",20,136,114,40,OpenUpdater,"\uE895",true);
+                var exp=B(c,"导出安装包",142,136,106,40,()=>AppFiles.ExportGuest(this));((DarkButton)exp).Subtle=true;
+                var b=B(c,"连接设置",256,136,92,40,()=>NetworkDialog.Open(this));((DarkButton)b).Subtle=true;
+                var link=B(c,"快捷方式",356,136,92,40,()=>AppFiles.Shortcut(this));((DarkButton)link).Subtle=true;
             }
         }
     }
@@ -808,28 +861,23 @@ partial class Dashboard:Form{
     }
     void OpenGuide(){
         using(var f=new Form()){
-            LocalAppearance.Window(f,"联机指南",new Size(612,474));
-            L(f,full?"房主开赛指南":"车手入场指南",25,15,490,46,17,true);
-            string[] titles=full?new[]{"确定赛事和 AI 车阵","安排真人席位","开房后保持窗口运行","重赛、关房和退出"}:new[]{"等房主开好房","确认用车","进入比赛","断开或退出"};
-            string[] steps=full?new[]{
-                "选赛道、组别和人数。真人和 AI 各最多 20，合计受赛道限制。点「逐车设置」可为每辆 AI 选车和涂装，默认同组混跑。",
-                "双人时可让朋友选车。三人及以上时，切换右侧车手编号，逐一设置车型、涂装和发车位。",
-                "开房后请朋友点右上角「加入朋友」。多人模式需全员确认席位，再自动开始。「仅开房」需房主手动入场。",
-                "正赛发车后可一键重赛。关房会断开全员并保留程序。退出程序会同时关房。"
-            }:new[]{
-                "启动时会自动连接。断开后可点右下角的连接按钮重新加入。",
-                "双人自选时，在右侧选择车型、涂装和发车位。三人及以上时，从房主预设中选择一个空席位并确认。",
-                "校验通过后自动进入。若未入场，可以点击「联机检查」，处理后再点「进入比赛」。",
-                "比赛期间保留窗口。断开连接只会让你离开，房主的房间仍在。右上角可直接关闭窗口。"
+            LocalAppearance.Window(f,"快速上手",new Size(592,404));
+            Theme.Add(f,new Panel{BackColor=Theme.Accent},24,20,4,24);
+            L(f,"3 步快速上手",36,12,300,38,16,true);
+            string[] icons={"\uE804","\uE768","\uE895"};
+            string[] titles={"① 点赛道图 / 车辆图选车图","② 一人开房，朋友点「加入朋友」","③ 自定义赛季组别 & 一键在线更新"};
+            string[] steps={
+                "点击左上赛道图或车辆大图直接进入 CM 风格车库（支持品牌徽标、国旗地区、年份与标签筛选）；所有修改自动保存在本机。",
+                "确认人数与 AI 后点右下角「开房并进入」；朋友点顶部红色「加入朋友」即可自动拉起 CM 进房。点击已展开弹窗的按钮可再次收起。",
+                "在「自由混选」配好车阵后点「另存为新组别」可保存 F1 / WEC / IndyCar 等赛季组合；点顶部「更新」按钮可随时从 GitHub 秒级热更新。"
             };
-            for(int i=0;i<4;i++){
-                int y=73+i*82;
-                var n=L(f,"0"+(i+1),26,y,44,31,13,true,Theme.Hot);n.Font=Theme.Display(15);
-                L(f,titles[i],79,y,506,29,11,true);
-                L(f,steps[i],79,y+28,504,48,10,false,sub);
+            for(int i=0;i<3;i++){
+                var cardBox=Theme.PanelAt(f,24,62+i*88,544,78);
+                var ic=L(cardBox,icons[i],16,18,36,40,18,false,Theme.Hot);ic.Font=Theme.Icons(18);ic.TextAlign=ContentAlignment.MiddleCenter;
+                L(cardBox,titles[i],62,10,466,24,10.5f,true);
+                L(cardBox,steps[i],62,34,466,38,9f,false,sub);
             }
-            Theme.Line(f,26,407,560);
-            var close=B(f,"知道了",444,420,142,39,()=>f.Close(),true);f.AcceptButton=f.CancelButton=close;
+            var close=B(f,"开始使用",426,342,142,40,()=>f.Close(),true);f.AcceptButton=f.CancelButton=close;
             f.ShowDialog(this);
         }
     }
@@ -841,9 +889,9 @@ partial class Dashboard:Form{
         var title=L(bar,AppFiles.Name,62,8,210,40,13.5f,true);
         var version=L(bar,AppFiles.Version,0,14,48,28,10,true,Theme.Muted);
         version.Font=Theme.Display(11);version.AccessibleName="版本号";
-        updateBadge=ActionButton(bar,"↑ 更新",0,12,78,28,OpenUpdater,"");
-        updateBadge.Flat=true;updateBadge.ForeColor=Theme.Hot;updateBadge.Font=Face(8.8f,true);updateBadge.Visible=false;
-        tooltip.SetToolTip(updateBadge,"发现新版本，点击在线一键更新");
+        updateBadge=ActionButton(bar,"更新",0,11,76,34,OpenUpdater,"\uE895");
+        updateBadge.Flat=true;updateBadge.ForeColor=sub;updateBadge.Font=Face(9.2f,false);updateBadge.Visible=true;
+        tooltip.SetToolTip(updateBadge,"检查在线更新（GitHub Releases，~0.6 MB 热更新）");
         connection=L(bar,"",x-450,11,176,34,9.5f,false,sub);connection.TextAlign=ContentAlignment.MiddleRight;
         Control role;
         if(full){
@@ -878,10 +926,12 @@ partial class Dashboard:Form{
             int vWidth=version.GetPreferredSize(Size.Empty).Width+4;
             title.Width=Math.Max(1,Math.Min(title.GetPreferredSize(Size.Empty).Width+2,end-62-vWidth-14));
             version.SetBounds(title.Right+8,(bar.Height-28)/2,vWidth,28);
-            int afterVer=version.Right+8;
-            if(updateBadge.Visible){
+            int afterVer=version.Right+6;
+            bool showUpdate=afterVer+updateBadge.Width+8<=end-120;
+            updateBadge.Visible=showUpdate;
+            if(showUpdate){
                 updateBadge.Left=afterVer;
-                afterVer=updateBadge.Right+6;
+                afterVer=updateBadge.Right+4;
             }
             help.Left=afterVer;
             bool showHelp=help.Right+8<=end-130;
@@ -1022,9 +1072,10 @@ partial class Dashboard:Form{
         pick.SelectedIndexChanged+=(o,e)=>{
             if(busy||pick.SelectedIndex==venue)return;
             Try(()=>{try{
+                FlushAutoSave();
                 int selected=pick.SelectedIndex;if(selected>=0&&selected<groupList.Length&&Confirm()){
                     var next=RaceSettings.Load(groupList[selected].id);
-                    venue=selected;settings=next;rememberAI=-1;dirty=false;RefreshForm();
+                    venue=selected;settings=next;rememberAI=-1;dirty=false;SaveLastGroup();RefreshForm();
                 }
             }finally{busy=true;pick.SelectedIndex=venue;busy=false;}});
         };
@@ -1040,7 +1091,12 @@ partial class Dashboard:Form{
             string error=e.Message;
             Shown+=(o,e2)=>Problem("无法载入本组赛事预设，本次使用出厂值。旧文件仍在原位置。"+error);
         }
-        RefreshForm();ShowPage(6);
+        int startPage=6;
+        if(!preview&&File.Exists(LastPageFile)){
+            int savedPg;
+            if(int.TryParse(File.ReadAllText(LastPageFile).Trim(),out savedPg)&&savedPg>=0&&savedPg<=8&&savedPg!=7)startPage=savedPg;
+        }
+        RefreshForm();ShowPage(startPage);
         if(!preview)Shown+=(o,e)=>SilentUpdateCheck();
         if(!preview&&OtherHost()){
             connection.Text="●   旧版房间运行中";
@@ -1373,6 +1429,8 @@ partial class Dashboard:Form{
             using(var cp=new CarPickerDialog(Garage.All.Keys.ToArray(),freeCfg.hostModel,"选择车辆")){
                 cp.StartPosition=FormStartPosition.Manual;cp.Location=new Point(-12000,-12000);cp.Show();Application.DoEvents();
                 using(var shot=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"carpicker.png"));}
+                cp.SelectFacetTab(1);Application.DoEvents();
+                using(var shot=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"carpicker_flags.png"));}
                 cp.Close();
             }
             using(var gm=new GroupManagerDialog(new[]{freeCfg.hostModel,freeCfg.guestModel},"spa")){
@@ -1380,10 +1438,15 @@ partial class Dashboard:Form{
                 using(var shot=new Bitmap(gm.Width,gm.Height)){gm.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"groups.png"));}
                 gm.Close();
             }
-            using(var sg=new SaveGroupDialog("F1 2026","斯帕 · 大奖赛",new[]{freeCfg.hostModel,freeCfg.guestModel},"自由混选")){
+            using(var sg=new SaveGroupDialog("F1 2026","斯帕 · 大奖赛",new[]{freeCfg.hostModel,freeCfg.guestModel},"free")){
                 sg.StartPosition=FormStartPosition.Manual;sg.Location=new Point(-12000,-12000);sg.Show();Application.DoEvents();
                 using(var shot=new Bitmap(sg.Width,sg.Height)){sg.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"savegroup.png"));}
                 sg.Close();
+            }
+            using(var ud=new UpdateDialog(false,null,null)){
+                ud.StartPosition=FormStartPosition.Manual;ud.Location=new Point(-12000,-12000);ud.Show();Application.DoEvents();
+                using(var shot=new Bitmap(ud.Width,ud.Height)){ud.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"updater.png"));}
+                ud.Close();
             }
             venue=6;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("freeGroup");
             ShowPage(7);

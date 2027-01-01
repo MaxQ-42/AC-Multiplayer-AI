@@ -4,11 +4,12 @@
 
 ## 1. 当前版本基线
 
-- **统一主干版本**：`v6.4`
+- **统一主干版本**：`v6.5`
 - **演进历程**：
   - Codex `6.2`：双端合一安装包（`Setup.cs`）、`HealthDialog` + `NetworkDialog`、全站深色滚动条（`DarkScroll.cs` / `CourseRail.cs`）、`VideoSettings.cs`、原生下拉框美化。
   - Antigravity + Codex `6.3`：融合单页滚轮逐车设置（`OpponentList`）、Mod 自动扫描与按需烘焙（`ModCatalog.cs`）、`NJ7` + `META7?` 校验与零成本在线热更新（`Updater.cs`），并经 Codex `gpt-6.3-astra` 联合复核闭环修复。
   - Antigravity `6.4`：深度参考 Content Manager 重构三栏选车（真实品牌徽标/国家/Tag/系列/年份/参数矩阵）与三栏选赛道（国家/Tag/年份/类别），新增自由混组一键「另存为新组别」与 CM 级自定义赛季组别管理器。
+  - Antigravity `6.5`：离线矢量国旗（`Flags.cs`）+ 指标卡片（`MetricCard`）与图形化精简、点击车辆大图直达 CM 车库、标题栏常驻「更新」入口与极简 `UpdateDialog`、弹窗二次点击自动收起、`ProfileSync` 全组别本地持久双向镜像与自动保存、记忆上次退出前的组别/页签/窗口状态。
 
 ## 2. 关键不变量（修改代码时务必保持）
 
@@ -22,7 +23,7 @@
    - `ModCatalog.cs` 负责全本机 AC 车辆与赛道扫描、`data.acd` 特征提取以及 `AssettoServer --prepare-race-physics` 按需烘焙（输出目录固定在 `联机数据/engine/physics-cache/`）。
 4. **安装包与在线热更新双兼容**
    - `Setup.cs` 必须同时支持完整嵌入包（`HasPayload == true`）与 GitHub Releases 发布的轻量在线更新壳（`HasPayload == false`）。
-   - 升级迁移需保留 `profiles/custom-groups.json` 与 `tools/update-sources.json`。
+   - 升级迁移需保留 `profiles/custom-groups.json`、`profiles/last-group.txt`、`profiles/last-page.txt` 与 `tools/update-sources.json`；`ProfileSync` 负责跨版本镜像，且在 `AppFiles.PreviewMode` 下严禁写入用户持久目录。
 5. **公开仓库安全边界**
    - 严禁提交 `pair.txt`、`nodes.txt`、`bundle.zip`、`联机数据/` 及 200+ MB 私人完整安装包。
    - Releases 仅发布轻量壳 `ACMultiplayerAI-<ver>.exe` 与 `manifest.json`。

@@ -88,13 +88,19 @@ partial class Dashboard {
         StartPosition=FormStartPosition.Manual;
         var wanted=full?new Size(1202,788):new Size(888,600);
         if(!preview){
+            ProfileSync.SyncWindowFile(WindowFile);
             try{
                 var fields=File.ReadAllText(WindowFile).Split(',');
                 int w=int.Parse(fields[0]),h=int.Parse(fields[1]);
                 if(w>=(full?890:790)&&h>=(full?540:485)){wanted=new Size(w,h);savedZoom=fields[2]=="1"?1:0;}
             }catch{}
             FormClosed+=(o,e)=>{
-                try{if(savedSize.Width>0)File.WriteAllText(WindowFile,savedSize.Width+","+savedSize.Height+","+savedZoom);}catch{}
+                try{
+                    if(savedSize.Width>0){
+                        File.WriteAllText(WindowFile,savedSize.Width+","+savedSize.Height+","+savedZoom);
+                        ProfileSync.MirrorWindowFile(WindowFile);
+                    }
+                }catch{}
             };
         }
         arranged=true;

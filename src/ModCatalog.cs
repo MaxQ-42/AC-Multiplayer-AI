@@ -49,8 +49,13 @@ public static class ModCatalog {
         {"england","Great Britain"},{"uk","Great Britain"},{"united kingdom","Great Britain"},{"gb","Great Britain"},{"britain","Great Britain"},{"scotland","Great Britain"},{"wales","Great Britain"},
         {"u.s.a.","USA"},{"u.s.a","USA"},{"united states","USA"},{"united states of america","USA"},{"america","USA"},{"us","USA"},
         {"u.a.e.","UAE"},{"united arab emirates","UAE"},{"abu dhabi","UAE"},
-        {"korea","South Korea"},{"republic of korea","South Korea"},
-        {"czechia","Czech Republic"},{"deutschland","Germany"},{"italia","Italy"},{"espana","Spain"},{"españa","Spain"},{"nederland","Netherlands"},{"holland","Netherlands"},{"belgie","Belgium"},{"belgique","Belgium"},{"suisse","Switzerland"},{"osterreich","Austria"},{"österreich","Austria"},{"nippon","Japan"},{"prc","China"}
+        {"korea","South Korea"},{"republic of korea","South Korea"},{"kr","South Korea"},
+        {"czechia","Czech Republic"},{"deutschland","Germany"},{"de","Germany"},{"italia","Italy"},{"it","Italy"},{"espana","Spain"},{"españa","Spain"},{"es","Spain"},
+        {"nederland","Netherlands"},{"holland","Netherlands"},{"nl","Netherlands"},{"belgie","Belgium"},{"belgique","Belgium"},{"be","Belgium"},
+        {"suisse","Switzerland"},{"swiss","Switzerland"},{"schweiz","Switzerland"},{"ch","Switzerland"},
+        {"osterreich","Austria"},{"österreich","Austria"},{"at","Austria"},{"nippon","Japan"},{"jp","Japan"},{"prc","China"},{"cn","China"},
+        {"fr","France"},{"au","Australia"},{"br","Brazil"},{"ca","Canada"},{"se","Sweden"},
+        {"all",""},{"worldwide",""},{"international",""},{"unknown",""},{"none",""},{"other",""},{"-",""}
     };
     static readonly Dictionary<string,string> countryCNMap=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
         {"Italy","意大利"},{"Germany","德国"},{"Great Britain","英国"},{"USA","美国"},{"Japan","日本"},{"China","中国"},

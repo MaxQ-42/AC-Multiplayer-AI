@@ -5,18 +5,30 @@ using System.Windows.Forms;
 partial class Dashboard{
     DarkButton summary,timeLabel,weather,presetMenu;
     ToolStripDropDown quickPanel;
+    Control lastPopupAnchor;
+    int lastPopupClosedTick;
+    bool closedOnAnchor;
     void CloseQuick(){
         var p=quickPanel;quickPanel=null;
         if(p!=null&&!p.IsDisposed){p.Close();p.Dispose();}
     }
     void Popup(Control anchor,int width,int height,Action<Panel> build,bool above=false){
-        CommitInputs();CloseQuick();
+        CommitInputs();
+        if(quickPanel!=null&&lastPopupAnchor==anchor){CloseQuick();lastPopupAnchor=null;closedOnAnchor=false;return;}
+        if(!preview&&closedOnAnchor&&lastPopupAnchor==anchor&&unchecked(Environment.TickCount-lastPopupClosedTick)<1200){
+            lastPopupAnchor=null;closedOnAnchor=false;return;
+        }
+        CloseQuick();
+        lastPopupAnchor=anchor;closedOnAnchor=false;
         var pop=quickPanel=new ToolStripDropDown{AutoClose=true,AutoSize=false,DropShadowEnabled=true,
             Padding=Padding.Empty,Margin=Padding.Empty,BackColor=Theme.Edge,Size=new Size(width+2,height+2)};
         var box=new SmoothPanel{BackColor=card,Size=new Size(width,height)};
         var part=new ToolStripControlHost(box){AutoSize=false,Margin=new Padding(1),Padding=Padding.Empty,Size=box.Size};
         pop.Renderer=new ToolStripProfessionalRenderer(new MenuStyle()){RoundedEdges=false};pop.Items.Add(part);build(box);
         pop.Closed+=(o,e)=>{
+            lastPopupClosedTick=Environment.TickCount;
+            try{closedOnAnchor=anchor!=null&&!anchor.IsDisposed&&anchor.RectangleToScreen(anchor.ClientRectangle).Contains(Cursor.Position);}
+            catch{closedOnAnchor=false;}
             if(quickPanel==pop)quickPanel=null;
             if(!IsDisposed&&IsHandleCreated)BeginInvoke((Action)(()=>{if(!pop.IsDisposed)pop.Dispose();}));
         };

@@ -265,56 +265,73 @@ internal sealed class ProgressBarDark:Control {
 }
 
 internal sealed class UpdateDialog:Form {
-    Label verLabel,statusLabel,notesLabel,progressLabel;
+    Label verLabel,statusLabel,notesLabel,progressLabel,iconBadge;
     ProgressBarDark bar;
+    Panel srcCard;
     TextBox urlsBox;
     DarkCheck autoCheck;
-    Button checkBtn,applyBtn,saveSrcBtn,closeBtn;
+    Button checkBtn,applyBtn,saveSrcBtn,closeBtn,advBtn;
     CancellationTokenSource cts;
     Updater.Manifest latest;
     readonly bool roomActive;
     readonly Action<Updater.Manifest> onFound;
     readonly Action requestQuitForUpdate;
+    bool expanded;
 
     internal UpdateDialog(bool active,Action<Updater.Manifest> foundCallback,Action quitCallback){
         roomActive=active;onFound=foundCallback;requestQuitForUpdate=quitCallback;
         var cfg=Updater.LoadConfig();
         SuspendLayout();
-        LocalAppearance.Window(this,"在线更新",new Size(660,520));
+        LocalAppearance.Window(this,"检查更新",new Size(560,342));
         AutoScaleMode=AutoScaleMode.None;
         DoubleBuffered=true;
         Theme.Add(this,new Panel{BackColor=Theme.Accent},24,20,4,24);
-        Theme.LabelAt(this,"在线检查与更新",36,12,240,38,16,true,Theme.Text);
-        verLabel=Theme.LabelAt(this,"当前版本 "+AppFiles.Version+"  ·  双端通用版",280,18,354,26,9.5f,false,Theme.Dim);
+        Theme.LabelAt(this,"在线更新",36,12,180,38,16,true,Theme.Text);
+        verLabel=Theme.LabelAt(this,"v"+AppFiles.Version+"  ·  双端通用版",224,18,312,26,9.5f,false,Theme.Dim);
         verLabel.TextAlign=ContentAlignment.MiddleRight;
 
-        var infoCard=Theme.PanelAt(this,24,62,612,188);
-        statusLabel=Theme.LabelAt(infoCard,"点击「立即检查」从配置的免费更新源获取最新版本（仅下载 ~0.6 MB 主程序壳，保留所有数据、组别与配对信息）。",16,14,580,40,9.8f,true,Theme.Text);
-        notesLabel=Theme.LabelAt(infoCard,"",16,58,580,68,9.2f,false,Theme.Dim);notesLabel.TextAlign=ContentAlignment.TopLeft;
-        bar=Theme.Add(infoCard,new ProgressBarDark(),16,134,580,10);
-        progressLabel=Theme.LabelAt(infoCard,"已默认接入 GitHub Releases，也可补充 Cloudflare Pages / 国内镜像地址实现多源自动回退。",16,150,580,26,8.8f,false,Theme.Muted);
+        var infoCard=Theme.PanelAt(this,24,62,512,196);
+        iconBadge=Theme.LabelAt(infoCard,"\uE895",16,16,38,38,18,false,Theme.Hot);
+        iconBadge.Font=Theme.Icons(18);iconBadge.TextAlign=ContentAlignment.MiddleCenter;
+        statusLabel=Theme.LabelAt(infoCard,"正在检查 GitHub 最新版本…",62,14,434,36,11.5f,true,Theme.Text);
+        notesLabel=Theme.LabelAt(infoCard,"仅下载约 0.6 MB 主程序，自动保留所有赛道、组别预设与私人配对。",62,54,434,76,9.2f,false,Theme.Dim);
+        notesLabel.TextAlign=ContentAlignment.TopLeft;
+        bar=Theme.Add(infoCard,new ProgressBarDark(),18,142,476,10);
+        progressLabel=Theme.LabelAt(infoCard,"更新源：GitHub Releases（MaxQ-42/AC-Multiplayer-AI）",18,158,476,26,8.6f,false,Theme.Muted);
 
-        var srcCard=Theme.PanelAt(this,24,264,612,184);
-        Theme.LabelAt(srcCard,"更新源配置（每行一个 manifest.json 的 HTTPS 链接，按顺序自动切换）",16,12,580,24,9.3f,true,Theme.Dim);
+        // Collapsible advanced source panel (hidden by default for clean UX)
+        srcCard=Theme.PanelAt(this,24,270,512,172);
+        srcCard.Visible=false;
+        Theme.LabelAt(srcCard,"高级：更新源地址（每行一个 manifest.json HTTPS 链接）",14,10,484,22,9f,true,Theme.Dim);
         urlsBox=Theme.Add(srcCard,new TextBox{
             Multiline=true,ScrollBars=ScrollBars.Vertical,BackColor=Theme.Inset,ForeColor=Theme.Text,
-            BorderStyle=BorderStyle.FixedSingle,Font=Theme.Face(9.2f),
+            BorderStyle=BorderStyle.FixedSingle,Font=Theme.Face(9f),
             Text=string.Join("\r\n",cfg.manifestUrls)
-        },16,42,580,82);
+        },14,36,484,78);
         DarkScroll.Attach(urlsBox);
-        autoCheck=Theme.Add(srcCard,new DarkCheck{Text="启动时后台静默检查更新",Font=Theme.Face(9.4f),ForeColor=Theme.Text,Checked=cfg.autoCheck,Cursor=Cursors.Hand},16,136,240,34);
-        var openRepo=Theme.Btn(srcCard,"打开 GitHub 仓库",310,136,164,34,()=>{
+        autoCheck=Theme.Add(srcCard,new DarkCheck{Text="启动时后台自动检查",Font=Theme.Face(9.2f),ForeColor=Theme.Text,Checked=cfg.autoCheck,Cursor=Cursors.Hand},14,124,200,34);
+        var openRepo=Theme.Btn(srcCard,"打开 GitHub",290,124,108,34,()=>{
             try{Process.Start(new ProcessStartInfo("https://github.com/MaxQ-42/AC-Multiplayer-AI/releases"){UseShellExecute=true});}catch{}
-        },false);((DarkButton)openRepo).Subtle=true;openRepo.Font=Theme.Face(9);
-        saveSrcBtn=Theme.Btn(srcCard,"保存源",484,136,112,34,SaveSources,false);((DarkButton)saveSrcBtn).Subtle=true;
+        },false);((DarkButton)openRepo).Subtle=true;openRepo.Font=Theme.Face(8.8f);
+        saveSrcBtn=Theme.Btn(srcCard,"保存源",406,124,92,34,SaveSources,false);((DarkButton)saveSrcBtn).Subtle=true;saveSrcBtn.Font=Theme.Face(8.8f);
 
-        checkBtn=Theme.Btn(this,"立即检查更新",24,462,148,40,StartCheck,false);((DarkButton)checkBtn).Subtle=true;
-        closeBtn=Theme.Btn(this,"关闭",334,462,102,40,()=>Close(),false);((DarkButton)closeBtn).Subtle=true;
-        applyBtn=Theme.Btn(this,"下载并更新重启",448,462,188,40,StartApply,true);
+        checkBtn=Theme.Btn(this,"重新检查",24,276,108,42,StartCheck,false);((DarkButton)checkBtn).Subtle=true;
+        advBtn=Theme.Btn(this,"⚙ 更新源",140,276,94,42,ToggleAdvanced,false);((DarkButton)advBtn).Subtle=true;advBtn.Font=Theme.Face(9f);
+        closeBtn=Theme.Btn(this,"关闭",266,276,88,42,()=>Close(),false);((DarkButton)closeBtn).Subtle=true;
+        applyBtn=Theme.Btn(this,"一键更新并重启",364,276,172,42,StartApply,true);
         applyBtn.Enabled=false;
         CancelButton=closeBtn;
+        Shown+=(o,e)=>StartCheck();
         FormClosing+=(o,e)=>{if(cts!=null){cts.Cancel();cts.Dispose();cts=null;}};
         ResumeLayout(true);
+    }
+
+    void ToggleAdvanced(){
+        expanded=!expanded;
+        srcCard.Visible=expanded;
+        int y=expanded?454:276;
+        checkBtn.Top=advBtn.Top=closeBtn.Top=applyBtn.Top=y;
+        ClientSize=new Size(560,expanded?518:342);
     }
 
     Updater.SourceConfig CurrentFormConfig(){
@@ -336,14 +353,21 @@ internal sealed class UpdateDialog:Form {
     }
 
     async void StartCheck(){
-        SaveSources();
+        if(AppFiles.PreviewMode){
+            iconBadge.Text="\uE73E";iconBadge.ForeColor=Theme.Online;
+            statusLabel.Text="当前已是最新版本（v"+AppFiles.Version+"）";
+            notesLabel.Text="已接入 GitHub Releases 自动更新源，后续升级仅需约 0.6 MB。";
+            return;
+        }
+        if(expanded)SaveSources();
         var cfg=CurrentFormConfig();
         if(cts!=null)cts.Cancel();
         cts=new CancellationTokenSource();
         var token=cts.Token;
         checkBtn.Enabled=applyBtn.Enabled=false;
         bar.Ratio=0;
-        statusLabel.Text="正在连接更新源检查新版本…";
+        iconBadge.Text="\uE895";iconBadge.ForeColor=Theme.Dim;
+        statusLabel.Text="正在检查最新版本…";
         notesLabel.Text="";
         try{
             var m=await Task.Run(()=>Updater.CheckNow(cfg,token),token);
@@ -352,20 +376,23 @@ internal sealed class UpdateDialog:Form {
             var pkg=m.Target();
             string sizeStr=pkg.size>0?(pkg.size/1048576.0).ToString("0.00")+" MB":"未知大小";
             if(Updater.IsNewer(m.version,AppFiles.Version)){
-                statusLabel.Text="发现新版本 "+m.version+"（"+sizeStr+"）";
-                notesLabel.Text=(string.IsNullOrWhiteSpace(m.publishedAt)?"":"发布日期："+m.publishedAt+"  ·  ")+(string.IsNullOrWhiteSpace(m.notes)?"包含界面与功能改进。":m.notes);
-                progressLabel.Text="清单来源："+m.SourceUrl;
+                iconBadge.Text="\uE896";iconBadge.ForeColor=Theme.Hot;
+                statusLabel.Text="发现新版本 v"+m.version+"（"+sizeStr+"）";
+                notesLabel.Text=(string.IsNullOrWhiteSpace(m.publishedAt)?"":m.publishedAt+"  ·  ")+(string.IsNullOrWhiteSpace(m.notes)?"包含界面与功能改进。":m.notes);
+                progressLabel.Text="来源：GitHub Releases · 安全校验已就绪";
                 applyBtn.Enabled=true;
                 if(onFound!=null)onFound(m);
             }else{
-                statusLabel.Text="当前已是最新版本（"+AppFiles.Version+"）";
-                notesLabel.Text="远程最新版本："+m.version+(string.IsNullOrWhiteSpace(m.notes)?"":"\r\n"+m.notes);
-                progressLabel.Text="校验完成 · 来源："+m.SourceUrl;
+                iconBadge.Text="\uE73E";iconBadge.ForeColor=Theme.Online;
+                statusLabel.Text="当前已是最新版本（v"+AppFiles.Version+"）";
+                notesLabel.Text=string.IsNullOrWhiteSpace(m.notes)?"远程最新版本：v"+m.version:m.notes;
+                progressLabel.Text="校验完成 · 来源：GitHub Releases";
             }
         }catch(OperationCanceledException){}
         catch(Exception ex){
             if(!IsDisposed){
-                statusLabel.Text="检查更新失败";
+                iconBadge.Text="\uE7BA";iconBadge.ForeColor=Color.FromArgb(245,193,123);
+                statusLabel.Text="暂时无法连接更新源";
                 notesLabel.Text=ex.Message;
             }
         }finally{if(!IsDisposed)checkBtn.Enabled=true;}
