@@ -115,6 +115,7 @@ public partial class RaceSettings {
         new Option(0,"SkillVar","强度浮动",0,0,100,"%"),new Option(0,"AggVar","进攻性浮动",0,0,100,"%"),
         new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速|自然加速 · 戴通纳 Oreca 07"),
         new Option(0,"Fidelity","物理计算精度",1,"节省资源|均衡|高精度|高精度 · 动态轮胎"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
+        new Option(0,"DriverGuide","AI 驾驶参考",1,"原服务端|按车型与赛道 · 自动"),
         new Option(0,"Attack","AI 超车策略",1,"原版策略|积极争位 · 安全避让"),
         new Option(0,"CornerG","LMP2 过弯抓地",0,"自动|"+string.Join("|",CornerG.Select(x=>x+" g"))),
         new Option(0,"BrakeMps","LMP2 制动减速度",0,"自动|"+string.Join("|",BrakeMps.Select(x=>x+" m/s²"))),
@@ -278,7 +279,7 @@ public partial class RaceSettings {
         if(s.values!=null&&!s.values.ContainsKey("RollMode")&&s.trackKey=="rt_daytona-layout_imsa_2026"
             &&s.values.ContainsKey("Straight")&&(s.values["Straight"]==1||s.values.ContainsKey("Skill")&&s.values["Skill"]==100)&&Prototypes.Contains(s.hostModel))
             s.values["Straight"]=2;
-        if(s.values!=null)foreach(var opt in schema.Where(o=>o.section==9||o.key=="Zone"||o.key=="Season"||o.key=="Rolling"||o.key=="Pace"||o.key=="Attack"||o.key=="CornerG"||o.key=="BrakeMps"))
+        if(s.values!=null)foreach(var opt in schema.Where(o=>o.section==9||o.key=="Zone"||o.key=="Season"||o.key=="Rolling"||o.key=="Pace"||o.key=="Attack"||o.key=="DriverGuide"||o.key=="CornerG"||o.key=="BrakeMps"))
             if(!s.values.ContainsKey(opt.key))s.values[opt.key]=opt.def;
         // A missing aiCount in a previous release means the default grid of 15 AI.
         s.strength=UpgradeRows(s.strength);s.aggression=UpgradeRows(s.aggression);
@@ -393,7 +394,7 @@ public partial class RaceSettings {
         if(this["Order"]==0&&this["Reverse"]==1)throw new InvalidDataException("倒序加赛请先将发车顺位改为按上一节最佳圈。");
         Course.Prepare(id,dir,aiCount,ref ini,ref yml,humanCount,uniqueModels,progress);
         TrackClock.Configure(Course,this["Zone"],ref yml);
-        FormationInstall.Configure(this,ref yml);
+        FormationInstall.Configure(this,uniqueModels,ref yml);
         var utf=new UTF8Encoding(false);
         File.WriteAllText(Path.Combine(dir,"welcome.txt"),"Assetto Corsa Multiplayer AI | "+humanCount+" drivers + "+aiCount+" race bots. Wait for all drivers. Source + build: https://github.com/preseznik/ACServerBots/tree/race-control-v0.1.32\r\n",utf);
         File.WriteAllText(Path.Combine(dir,"server_cfg.ini"),ini,utf);

@@ -64,8 +64,8 @@ static class ControlRoom{
         var room=Current;
         if(room==null||room.selected!=id)throw new Exception("正在运行其他赛事，请先点「读取当前」。");
         var active=ReadLive();if(active.trackKey!=s.trackKey)throw new Exception("所选赛道和正在运行的房间不同。请先读取当前房间。");
-        if(active["Attack"]!=s["Attack"]||active["CornerG"]!=s["CornerG"]||active["BrakeMps"]!=s["BrakeMps"])
-            throw new InvalidOperationException("AI 超车、抓地和制动设置在换配置重开后生效。");
+        if(active["DriverGuide"]!=s["DriverGuide"]||active["Attack"]!=s["Attack"]||active["CornerG"]!=s["CornerG"]||active["BrakeMps"]!=s["BrakeMps"])
+            throw new InvalidOperationException("AI 驾驶参考、超车、抓地和制动设置在换配置重开后生效。");
         if(active["Rolling"]!=s["Rolling"]||active["Straight"]!=s["Straight"]||RollPlan.Different(active,s)||active["Zone"]!=s["Zone"]||active["Season"]!=s["Season"])
             throw new InvalidOperationException("分段速度、直线策略、暖胎圈、时区和日期请换配置重开。只改天气和时刻可直接应用。");
         var keys=new[]{"Laps","Weather","Hour","Minute","Mult","Air","Road","Wind","Dir"};

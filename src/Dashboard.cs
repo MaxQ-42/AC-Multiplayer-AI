@@ -167,18 +167,20 @@ partial class Dashboard:Form{
     }
     void OptionCard(Panel panel,Option opt,int i){
         bool dense=opt.section==0||opt.section==2||opt.section==3;
-        bool third=opt.section==0&&i>=8;
-        int width=third?308:470;
-        var c=Theme.PanelAt(panel,third?(i-8)*324:(i%2)*486,third?332:(i/2)*(dense?83:104),width,dense?77:94);
+        bool four=opt.section==0&&i>=8;
+        int width=four?227:470;
+        var c=Theme.PanelAt(panel,four?(i-8)*243:(i%2)*486,four?332:(i/2)*(dense?83:104),width,dense?77:94);
         var caption=Theme.LabelAt(c,opt.title,18,dense?4:11,width-36,24,9.8f,true,text);
         if(opt.key=="Pace"){BuildRollCard(c,caption);return;}
         if(opt.key=="Zone")zoneCaption=caption;
         if(opt.choices!=null){
-            var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
+            var combo=Drop(c,opt.choices,four?10:18,dense?32:46,width-(four?20:36));
+            if(four)combo.DropDownWidth=Math.Max(combo.Width,226);
             if(opt.key=="Fidelity")tooltip.SetToolTip(combo,"高精度 · 动态轮胎使用高精度接地检测，模拟轮胎侧向响应、油门过渡、跟车尾流减阻与载荷转移。只影响服务器 AI。主机负载高时可选均衡，重新开房生效。");
             if(opt.key=="Straight")tooltip.SetToolTip(combo,"戴通纳 2026 的 Oreca 07 根据坡度和弯道半径预判，直道由动力及阻力决定，不套用个人尾流圈速度。其他组合按允许跑满极速处理。");
-            if(opt.key=="Rolling")tooltip.SetToolTip(combo,"按当前布局计时门定位，最后赛段或第 2、3 赛段起步。收队后双列交错。短暖胎需 AI 和支持定位的 CSP，默认末段 60 km/h，不占正赛圈数。后视镜下方显示五灯，右侧提示车道。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
-            if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
+            if(opt.key=="Rolling")tooltip.SetToolTip(combo,"按当前布局计时门定位，最后赛段或第 2、3 赛段起步。收队后双列交错。短暖胎需 AI 和支持定位的 CSP，末段车速按所选发车规则调整，不占正赛圈数。后视镜下方显示五灯，右侧提示车道。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
+            if(opt.key=="DriverGuide")tooltip.SetToolTip(combo,"读取每辆车的 AI 驾驶提示和当前布局的路线，预判弯道、收油和换挡。无需跑单机采样。缺少驾驶提示时沿用服务端车型参数。开房时生效。");
+            if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位会根据追近速度、剩余直道和前方弯道判断机会。保留服务端的避碰与并排检查，暖胎时暂停额外尝试。");
             if(opt.key=="CornerG"||opt.key=="BrakeMps")tooltip.SetToolTip(combo,"仅作用于四款 Oreca 07 的 AI。自动按赛道选择，手动值随组别保存，换配置重开生效。");
             combos.Add(opt.key,combo);
             combo.SelectedIndexChanged+=(o,e)=>{if(busy)return;settings[opt.key]=combo.SelectedIndex;if(opt.key=="Rolling")UpdateRollCaption();if(opt.key=="Order"||opt.key=="Reverse"){if((opt.key=="Order"||opt.key=="Reverse")&&combo.SelectedIndex!=0)settings.guestChooses=false;dirty=true;RefreshForm();}else Edited();};
@@ -1342,6 +1344,9 @@ partial class Dashboard:Form{
                 vp.AutoScrollPosition=Point.Empty;
             }
             t.Snap("compact"+w+"x"+h);
+            t.ShowPage(0);
+            if(vp.VerticalScroll.Visible)vp.AutoScrollPosition=new Point(0,vp.VerticalScroll.Maximum);
+            t.Snap("compactDriver"+w+"x"+h);vp.AutoScrollPosition=Point.Empty;
             t.ShowPage(1);t.Snap("compactAI"+w+"x"+h);t.Close();
         }
     }

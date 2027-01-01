@@ -20,6 +20,17 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
     readonly System.Reflection.MethodInfo passed=typeof(AiState).GetMethod("IsBeingPassed",Internal)!;
 
     readonly long[] lastTry=new long[256];
+    readonly System.Reflection.MethodInfo line=typeof(AiState).GetMethod("NeedsRacingLineAhead",Internal)!;
+    internal static NJFormation.DriverGuide? Drivers;
+    int requested,accepted;
+    // Budget enough time to get a complete car clear and return before
+    // turn-in. The original planner still owns traffic and corridor checks.
+    static float ClearDistance(float v,float delta,float gap,float aggression){
+        float passing=(gap+8)/Math.Max(.25f,delta);
+        if(passing>4.8f+aggression*2.5f)return float.PositiveInfinity;
+        float seconds=Math.Max(2.3f,passing)+1.25f-.35f*aggression;
+        return v*seconds+12;
+    }
     long lastTick;
     readonly bool daytona=NJFormation.Banking.MatchesCourse();
     static readonly System.Reflection.FieldInfo cooldown=typeof(AiState).GetField("_passCooldownUntil",Internal)!;
@@ -66,21 +77,32 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
         foreach(var car in cars){
             if(Approach(car,now)||HumanNear(car))continue;
             byte id=car.EntryCar.SessionId;
-            if(car.EntryCar.RaceAggression<.65f||car.CurrentSpeed<19||car.InitialMaxSpeed<45)continue;
+            float aggression=car.EntryCar.RaceAggression;
+            if(aggression<.45f||car.CurrentSpeed<19||car.InitialMaxSpeed<38)continue;
+            if(Drivers?[id] is {Available:true} driver){
+                int at=car.CurrentSplinePointId;
+                if((uint)at>=driver.Route.Caution.Length||driver.Route.Caution[at]||driver.Load>.32f)continue;
+            }
             if(car.IsOvertaking||car.TargetSpeed<car.CurrentSpeed)continue;
             float gap=car.ClosestAiObstacleDistance;
-            if(gap<7f||gap>41||now-lastTry[id]<350||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
+            if(gap<7f||gap>46||now-lastTry[id]<660-380*aggression||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
             lastTry[id]=now;
             object? obs=find.Invoke(car,null);if(obs==null)continue;
             float dist=Read<float>(obs,"ClearanceMeters");
-            if(dist<7||dist>41||Read<bool>(obs,"IsStoppedCluster"))continue;
+            if(dist<7||dist>46||Read<bool>(obs,"IsStoppedCluster"))continue;
             var part=Read<object>(obs,"Participant");
             if(Read<int>(obs,"ClusterSize")!=1||Read<float>(part,"Speed")>car.CurrentSpeed+1.0f||
                Read<float>(part,"Speed")<16||(bool)passed.Invoke(car,new object[]{false})!)continue;
             // Do not make the other car lift to manufacture an overtake.
             float closing=car.CurrentSpeed-Read<float>(part,"Speed");
-            if(closing<=.15f||dist>Math.Min(41,12+closing*7))continue;
-            begin.Invoke(car,new object[]{obs,false});
+            if(closing<1.0f||dist>Math.Min(46,10+closing*(4+3*aggression)))continue;
+            float ahead=ClearDistance(car.CurrentSpeed,closing,dist,aggression);
+            if(!float.IsFinite(ahead)||(bool)line.Invoke(car,new object?[]{ahead,null})!)continue;
+            requested++;
+            if((bool)begin.Invoke(car,new object[]{obs,false})!){
+                accepted++;lastTry[id]=now+900;
+                Log.Debug("[Attack] extra request {Requests} accepted {Accepted} at {Gap} m",requested,accepted,(int)dist);
+            }
         }
     }
 }

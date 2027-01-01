@@ -19,7 +19,8 @@ internal static class FormationInstall {
         if(string.IsNullOrEmpty(session)||CurrentGrid()!=session)return false;
         Write(DataFile("go"),Encoding.ASCII.GetBytes(session));return true;
     }
-    internal static void Configure(RaceSettings r,ref string yml){
+    internal static void Configure(RaceSettings r,string[] models,ref string yml){
+        Write(DataFile("driver"),DrivingGuide.Build(r,models));
         // Only the local host can signal an active grid. Old requests never match a new session.
         if(File.Exists(DataFile("state")))Write(DataFile("state"),new byte[0]);
         Write(DataFile("drive"),Encoding.ASCII.GetBytes(r.aiCount>0&&r["Fidelity"]==3?"1":"0"));

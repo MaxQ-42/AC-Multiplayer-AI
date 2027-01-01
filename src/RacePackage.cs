@@ -40,6 +40,29 @@ internal static class RacePackage {
             acd=type;
         }finally{AppDomain.CurrentDomain.AssemblyResolve-=resolve;}
     }
+    // Only read known driver hints through the installed CM API. Do not
+    // create an archive, write to the car or export any vehicle data files.
+    internal static string[] DriverInputs(string model){
+        lock(gate){
+            string car=Folder(model),file=Path.Combine(car,"data.acd");
+            object src=null;
+            if(File.Exists(file)){
+                Init();
+                src=acd.GetMethod("FromFile").Invoke(null,new object[]{file});
+            }
+            try{
+                return new[]{"ai.ini","drivetrain.ini","tyres.ini"}.Select(name=>{
+                    if(src==null){
+                        var f=new FileInfo(Path.Combine(car,"data",name));
+                        return f.Exists&&f.Length<524288?File.ReadAllText(f.FullName):"";
+                    }
+                    object item=acd.GetMethod("GetEntry").Invoke(src,new object[]{name});
+                    var data=item==null?null:item.GetType().GetField("Data").GetValue(item) as byte[];
+                    return data==null||data.Length>524288?"":Encoding.UTF8.GetString(data);
+                }).ToArray();
+            }finally{var d=src as IDisposable;if(d!=null)d.Dispose();}
+        }
+    }
     static string Folder(string model){
         if(!ModCatalog.ValidFolderId(model))throw new IOException("车型标识无效。");
         string ac=Visibility.GameDir();if(string.IsNullOrEmpty(ac))throw new IOException("找不到游戏目录。");
