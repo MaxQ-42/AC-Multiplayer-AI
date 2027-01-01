@@ -45,6 +45,7 @@ public sealed class TrackData{
         return true;
     }
     public static string Default(string id){
+        if(id==F3Pack.GroupId)return F3Pack.DefaultTrackKey();
         int idx=Array.IndexOf(RaceSettings.ids,id);
         if(idx>=0&&idx<RaceSettings.tracks.Length)return RaceSettings.tracks[idx];
         var g=GroupStore.Find(id);
@@ -89,8 +90,8 @@ public sealed class TrackData{
         if(LocalMod&&AIIssue!=null&&AIIssue.StartsWith("缺少路面数据"))throw new InvalidDataException(FullName+" · "+AIIssue+"。请在 CM 中补全该布局。");
         if(ai>0&&AIIssue!=null)throw new InvalidDataException(FullName+" · "+AIIssue);
         if(ai<0||ai>AILimit(humans))throw new InvalidDataException(FullName+" 当前最多可选 "+AILimit(humans)+" 辆 AI。");
-        if(!LocalMod&&Kind=="mod"&&Key=="ks_silverstone-silverstone_f1_2026"&&id!="silverstone")
-            throw new InvalidDataException("银石 2026 模组仅适配 SF26，其他组别请选原厂银石布局。");
+        if(!LocalMod&&Kind=="mod"&&Key=="ks_silverstone-silverstone_f1_2026"&&id!="silverstone"&&!GroupStore.IsDynamic(id))
+            throw new InvalidDataException("银石 2026 模组仅适配 SF26 与自定义/F3 组别，其他经典组请选原厂银石布局。");
     }
     public void Prepare(string id,string dir,int ai,ref string ini,ref string yaml,int humans=2,string[] uniqueModels=null,Action<string> progress=null){
         EnsureValid(id,ai,humans);

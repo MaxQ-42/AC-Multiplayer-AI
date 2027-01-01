@@ -821,3 +821,15 @@ partial class Race : UserControl {
         cancel.Dispose();wake.Dispose();
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+

@@ -29,7 +29,8 @@ public static class GroupStore {
         new GroupEntry{id="silverstone",name="SF26 方程式",defaultTrack="ks_silverstone-silverstone_f1_2026",builtIn=true},
         new GroupEntry{id="tcr",name="TCR Virtual",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
         new GroupEntry{id="lmp2",name="LMP2 · ORECA",defaultTrack="spa",builtIn=true},
-        new GroupEntry{id="free",name="自由混选 · 全部车辆",defaultTrack="spa",cars=new string[0],builtIn=true}
+        new GroupEntry{id="free",name="自由混选 · 全部车辆",defaultTrack="spa",cars=new string[0],builtIn=true},
+        new GroupEntry{id=F3Pack.GroupId,name=F3Pack.GroupName,defaultTrack="melbourne-layout_f1_2026",cars=new[]{F3Pack.PrimaryCarId},builtIn=true}
     };
 
     public static void Reload(){customCache=null;}
@@ -136,6 +137,7 @@ public static class GroupStore {
         if(id=="lmp2")return RaceSettings.Prototypes;
         if(id=="tcr")return RaceSettings.Touring;
         if(id=="nls")return RaceSettings.Supercars;
+        if(id==F3Pack.GroupId)return F3Pack.CarPool();
         if(id=="nlsgt"||id=="spa"){
             return Garage.All.Values.Where(v=>v.builtIn&&v.group!="tcr"&&v.group!="lmp2")
                 .OrderBy(g=>g.group=="road"?0:g.group=="sport"?1:2).ThenBy(g=>g.name).Select(g=>g.id).ToArray();

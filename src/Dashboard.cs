@@ -157,6 +157,10 @@ partial class Dashboard:Form{
             if(oldHumans>settings.humanCount)Notify("已按布局容量调整为 "+settings.humanCount+" 位真人和 "+settings.aiCount+" 辆 AI。");
             else if(t.Special)Notify("此布局使用自由练习，不生成 AI。");
             else if(old>settings.aiCount)Notify("按当前赛道车位，AI 数量已调整为 "+settings.aiCount+" 辆。");
+            else if(Id==F3Pack.GroupId){
+                var stop=F3Pack.FindStop(t.Key);
+                if(stop!=null)Notify("FIA F3 "+stop.Code+" "+stop.Title+" · 推荐冲刺赛 "+stop.SprintLaps+" 圈 / 主赛 "+stop.FeatureLaps+" 圈");
+            }
         }
     }
     void OptionCard(Panel panel,Option opt,int i){
@@ -1511,7 +1515,15 @@ partial class Dashboard:Form{
                 using(var shot=new Bitmap(ud.Width,ud.Height)){ud.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"updater.png"));}
                 ud.Close();
             }
+            using(var f3Picker=new CourseDialog(TrackData.Find(F3Pack.DefaultTrackKey())??TrackData.All[0],F3Pack.GroupId,2)){
+                f3Picker.StartPosition=FormStartPosition.Manual;f3Picker.Location=new Point(-12000,-12000);f3Picker.Show();Application.DoEvents();
+                WaitPreview(()=>f3Picker.PreviewReady);
+                using(var shot=new Bitmap(f3Picker.Width,f3Picker.Height)){f3Picker.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tracks_f3.png"));}
+                f3Picker.Close();
+            }
             venue=6;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("freeGroup");
+            int f3Idx=Array.FindIndex(groupList,g=>g.id==F3Pack.GroupId);
+            if(f3Idx>=0){venue=f3Idx;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("f3_2026");}
             ShowPage(7);
         }
         var rtest=new Race(full,full?"nls":null,false,false);
@@ -1553,3 +1565,17 @@ partial class Dashboard:Form{
     }
 #endif
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
