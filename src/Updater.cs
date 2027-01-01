@@ -144,6 +144,8 @@ public static class Updater {
                 using(ct.Register(()=>req.Abort()))
                 using(var res=(HttpWebResponse)req.GetResponse())
                 using(var sr=new StreamReader(res.GetResponseStream(),Encoding.UTF8)){
+                    if(res.ResponseUri==null||!ValidUrl(res.ResponseUri.AbsoluteUri))
+                        throw new InvalidDataException("更新源重定向到了不安全地址："+(res.ResponseUri==null?"":res.ResponseUri.AbsoluteUri));
                     string raw=sr.ReadToEnd();
                     var m=ParseManifest(raw,cfg.publicKeyXml);
                     m.SourceUrl=url;
@@ -172,6 +174,8 @@ public static class Updater {
                 using(var res=(HttpWebResponse)req.GetResponse())
                 using(var net=res.GetResponseStream())
                 using(var fs=new FileStream(staged,FileMode.Create,FileAccess.Write,FileShare.None)){
+                    if(res.ResponseUri==null||!ValidUrl(res.ResponseUri.AbsoluteUri))
+                        throw new InvalidDataException("下载源重定向到了不安全地址。");
                     long total=res.ContentLength>0?res.ContentLength:pkg.size;
                     long got=0;
                     var buf=new byte[32768];
@@ -189,6 +193,15 @@ public static class Updater {
                 using(var check=File.OpenRead(staged)){
                     if(check.Length<4096||check.ReadByte()!='M'||check.ReadByte()!='Z')
                         throw new IOException("下载的文件不是有效的 Windows 程序。");
+                    check.Seek(0x3C,SeekOrigin.Begin);
+                    var peOffBuf=new byte[4];
+                    if(check.Read(peOffBuf,0,4)!=4)throw new IOException("下载的程序头损坏。");
+                    int peOff=BitConverter.ToInt32(peOffBuf,0);
+                    if(peOff<0x40||peOff+4>check.Length)throw new IOException("下载的 PE 头偏移无效。");
+                    check.Seek(peOff,SeekOrigin.Begin);
+                    var peSig=new byte[4];
+                    if(check.Read(peSig,0,4)!=4||peSig[0]!='P'||peSig[1]!='E'||peSig[2]!=0||peSig[3]!=0)
+                        throw new IOException("下载的文件不是有效的 Windows PE 可执行程序。");
                 }
                 string hash=Sha256File(staged);
                 if(!string.Equals(hash,pkg.sha256,StringComparison.OrdinalIgnoreCase))

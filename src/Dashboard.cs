@@ -200,6 +200,8 @@ partial class Dashboard:Form{
         }
     }
     void OpenUpdater(){
+        CommitInputs();
+        if(full&&dirty&&!Confirm())return;
         Updater.OpenDialog(this,active,m=>{
             if(!IsDisposed&&updateBadge!=null){
                 updateBadge.Text="↑ "+m.version;

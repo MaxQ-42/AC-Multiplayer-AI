@@ -380,36 +380,45 @@ partial class Race : UserControl {
     bool assignedTaken=false;
     string Gear(){return CarShift(car);}
     string checkedDynamic="";
-    void VerifyDynamicRoom(string nonce,string trackKey,string[] models){
-        if(checkedDynamic==nonce||host)return;
+    bool VerifyDynamicRoom(string nonce,string trackKey,string[] models){
+        if(checkedDynamic==nonce||host)return true;
         if(TrackData.Find(trackKey)==null){
             ModCatalog.Refresh();
             if(TrackData.Find(trackKey)==null)throw new InvalidOperationException("本机缺少房主使用的赛道："+trackKey+"。请安装同版赛道后重试。");
         }
-        var missing=models.Where(x=>!Garage.All.ContainsKey(x)).ToArray();
+        var distinct=models.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var missing=distinct.Where(x=>!Garage.All.ContainsKey(x)).ToArray();
         if(missing.Length>0){
             ModCatalog.Refresh();
-            missing=models.Where(x=>!Garage.All.ContainsKey(x)).ToArray();
+            missing=distinct.Where(x=>!Garage.All.ContainsKey(x)).ToArray();
             if(missing.Length>0)throw new InvalidOperationException("本机缺少房主使用的车辆："+string.Join("、",missing.Take(4))+(missing.Length>4?" 等":"")+"。请先安装对应车辆模组。");
         }
-        try{
-            string meta=Exchange("META7?");
-            if(!string.IsNullOrEmpty(meta)&&meta.StartsWith("META7|",StringComparison.Ordinal)){
-                var parts=meta.Split('|');
-                if(parts.Length>=3&&!string.IsNullOrEmpty(parts[2])){
-                    var mismatch=new List<string>();
-                    foreach(var entry in parts[2].Split(',')){
-                        var kv=entry.Split(':');
-                        if(kv.Length==2&&kv[1].Length==64){
-                            string localHash=ModCatalog.CarDataHash(kv[0]);
-                            if(!string.Equals(localHash,kv[1],StringComparison.OrdinalIgnoreCase))mismatch.Add(CarTitle(kv[0]));
-                        }
-                    }
-                    if(mismatch.Count>0)throw new InvalidOperationException("以下车辆物理版本与房主不一致："+string.Join("、",mismatch.Take(3))+"，请同步同版车辆模组。");
-                }
-            }
-        }catch(InvalidOperationException){throw;}catch{}
+        string meta;
+        try{meta=Exchange("META7?");}
+        catch(SocketException){return false;}
+        catch(IOException){return false;}
+        catch(AggregateException){return false;}
+        if(string.IsNullOrEmpty(meta)||meta=="NO")return false;
+        var parts=meta.Split('|');
+        if(parts.Length<3||parts[0]!="META7"||!string.Equals(parts[1],trackKey,StringComparison.OrdinalIgnoreCase)||string.IsNullOrEmpty(parts[2]))
+            return false;
+        var remoteHashes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var entry in parts[2].Split(',')){
+            var kv=entry.Split(':');
+            if(kv.Length==2&&!string.IsNullOrEmpty(kv[0])&&Regex.IsMatch(kv[1],"^[A-Fa-f0-9]{64}$"))
+                remoteHashes[kv[0]]=kv[1];
+        }
+        var mismatch=new List<string>();
+        foreach(string m in distinct){
+            string remoteHash;
+            if(!remoteHashes.TryGetValue(m,out remoteHash))return false;
+            string localHash=ModCatalog.CarDataHash(m);
+            if(string.IsNullOrEmpty(localHash)||!string.Equals(localHash,remoteHash,StringComparison.OrdinalIgnoreCase))
+                mismatch.Add(CarTitle(m));
+        }
+        if(mismatch.Count>0)throw new InvalidOperationException("以下车辆物理版本与房主不一致："+string.Join("、",mismatch.Take(3))+"，请同步同版车辆模组。");
         checkedDynamic=nonce;
+        return true;
     }
     bool Valid(Session r,Entry[] cars){
         if(r==null||r.cars==null||r.cars.Length<1||r.port!=19621||r.tport!=19621||r.cport!=18621||
@@ -431,7 +440,7 @@ partial class Race : UserControl {
             if(people>2)b=host?a:Mine(m7.Groups[5].Value);
             if(b<0||b>=total||(!host&&people>1&&b==a))return false;
             string nonce7=m7.Groups[5].Value;
-            if(!host)VerifyDynamicRoom(nonce7,tr,cars.Select(v=>v.Model).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            if(!host&&!VerifyDynamicRoom(nonce7,tr,cars.Select(v=>v.Model).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))return false;
             if(TrackData.Find(tr)==null||total>TrackData.Get(tr).Boxes)return false;
             var pos7=host?a:b;string c7=cars[pos7].Model;
             if(string.IsNullOrEmpty(c7)||!r.cars.Contains(c7))return false;

@@ -59,8 +59,7 @@ static class Program {
                 if(int.TryParse(prevArg.Substring(15),out oldPid)){
                     try{using(var p=System.Diagnostics.Process.GetProcessById(oldPid))p.WaitForExit(5000);}catch{}
                 }
-                Updater.CleanupOldBinary();
-            }else Updater.CleanupOldBinary();
+            }
             if(!Setup.CheckWindows())return 1;
             if(prepare){Setup.PrepareHere();return 0;}
             if(!Setup.IsInstalled())return Setup.Run();
@@ -79,7 +78,7 @@ static class Program {
                     if(!prepare)MessageBox.Show("同一端已在运行中，请返回已打开的联机窗口。",AppFiles.Name);
                     return 1;
                 }
-                try{Setup.VerifyFast();}
+                try{Setup.VerifyFast();Updater.CleanupOldBinary();}
                 catch(Exception ex){
                     MessageBox.Show("联机组件未通过检查。请重新运行朋友发来的安装包修复，个人设置会保留。\r\n"+ex.Message,AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return 2;

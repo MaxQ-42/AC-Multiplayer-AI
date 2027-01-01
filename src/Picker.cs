@@ -72,19 +72,20 @@ partial class Race {
     Button confirmChoice;
     static string Receive(NetworkStream s){
         s.ReadTimeout=2200;
-        var b=new StringBuilder();
+        var buf=new System.Collections.Generic.List<byte>(256);
         var clock=Stopwatch.StartNew();
-        while(b.Length<5000 && clock.ElapsedMilliseconds<2500){
+        while(buf.Count<8192 && clock.ElapsedMilliseconds<2500){
             int c=s.ReadByte();
-            if(c==10)return b.ToString();
-            if(c<32||c>126)break;
-            b.Append((char)c);
+            if(c<0)break;
+            if(c==10)return Encoding.UTF8.GetString(buf.ToArray()).TrimEnd('\r');
+            if(c<32&&c!=13)break;
+            buf.Add((byte)c);
         }
         throw new IOException("选车响应中断");
     }
     static void Send(NetworkStream s,string text){
         s.WriteTimeout=1400;
-        byte[] data=Encoding.ASCII.GetBytes(text+"\n");
+        byte[] data=Encoding.UTF8.GetBytes(text+"\n");
         s.Write(data,0,data.Length);
     }
     void WaitSelection(RaceSettings r){
@@ -149,7 +150,7 @@ partial class Race {
                             var x=command.Split('|');int pos;
                             bool v5=x.Length==5&&x[0]=="PICK5";
                             bool v32=v5||x.Length==5&&x[0]=="PICK32";
-                            if((require5&&!v5)||(!v32&&(x.Length!=4||x[0]!="PICK"))||x[1]!=ticket||!Garage.All.ContainsKey(x[2])||!Allowed32(selected,x[2])||
+                            if((require5&&!v5)||(!v32&&(x.Length!=4||x[0]!="PICK"))||x[1]!=ticket||!Garage.All.ContainsKey(x[2])||!Allowed32(selected,x[2])||!RaceSettings.Allowed(selected,x[2])||
                                !int.TryParse(x[3],out pos)||pos<1||pos>r.Total||pos==r.hostSlot||
                                (v5&&string.IsNullOrEmpty(x[4]))||
                                (v32&&(!Paint32.Valid(x[2],x[4])||(x[4]!=""&&!Garage.SkinsFor(x[2]).Contains(x[4]))))){
@@ -195,13 +196,15 @@ partial class Race {
             humans=2;
             if(reply=="NO")reply=Exchange("NJ32?");
             if(reply=="NO")reply=Exchange("NJ3?");
+            if(string.IsNullOrEmpty(reply)||reply=="NO"||reply=="UPGRADE5")return false;
             string[] x=reply.Split('|');
             bool v7=x.Length==13&&x[0]=="NJ7";
             bool v5=v7||(x.Length==12&&x[0]=="NJ5");
-            bool v32=v5||x.Length==10&&x[0]=="NJ32";
+            bool v32=v5||(x.Length==10&&x[0]=="NJ32");
+            if(!v32&&(x.Length!=8||x[0]!="NJ3"))return false;
             int p1,p2,l,total=17;
             bool validGroup=v7?Regex.IsMatch(x[2],@"^[a-z0-9_]{2,36}$"):Array.IndexOf(RaceSettings.ids,x[2])>=0;
-            if((v5&&TrackData.Find(x[11])==null)||(!v32&&(x.Length!=8||x[0]!="NJ3"))||!Regex.IsMatch(x[1],"^[a-f0-9]{32}$")||
+            if((v5&&TrackData.Find(x[11])==null)||!Regex.IsMatch(x[1],"^[a-f0-9]{32}$")||
                 (v5&&(!int.TryParse(x[10],out total)||total<2||total>RaceSettings.MaxAI+2))||
                 !validGroup||x[2]=="silverstone"||(!v5&&(x[2]=="tcr"||x[2]=="lmp2"))||
                 (!v7&&(!Allowed32(x[2],x[3])||!Allowed32(x[2],x[5])))||

@@ -20,7 +20,7 @@ public static class ModCatalog {
     static readonly Dictionary<string,string[]> skinCache=new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase);
     static readonly Dictionary<string,Dictionary<string,string>> skinLabelCache=new Dictionary<string,Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
     static readonly Dictionary<string,string> profileCache=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-    static readonly Dictionary<string,string> hashCache=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string,Tuple<string,string>> hashCache=new Dictionary<string,Tuple<string,string>>(StringComparer.OrdinalIgnoreCase);
 
     public sealed class CarMeta {
         public string Id,Name,Brand,Group,Shift,Class;
@@ -98,7 +98,7 @@ public static class ModCatalog {
         return res.ToArray();
     }
 
-    static bool ValidFolderId(string name){
+    internal static bool ValidFolderId(string name){
         return !string.IsNullOrEmpty(name)&&name.Length<=96&&Regex.IsMatch(name,@"^[a-zA-Z0-9_.-]+$")&&name!="."&&name!=".."&&!name.Contains("..");
     }
 
@@ -271,32 +271,45 @@ public static class ModCatalog {
         });
     }
 
+    static string FileStamp(string path){
+        if(!File.Exists(path))return "0:0";
+        var fi=new FileInfo(path);
+        return fi.Length+":"+fi.LastWriteTimeUtc.Ticks;
+    }
+
     public static string CarDataHash(string carId){
-        lock(sync){
-            string cached;
-            if(hashCache.TryGetValue(carId,out cached))return cached;
-        }
         string ac=Visibility.GameDir();
         if(string.IsNullOrEmpty(ac)||!ValidFolderId(carId))return "";
         string acd=Path.Combine(ac,"content","cars",carId,"data.acd");
+        string dataDir=Path.Combine(ac,"content","cars",carId,"data");
+        string stamp;
+        if(File.Exists(acd)){
+            stamp="acd|"+FileStamp(acd);
+        }else if(Directory.Exists(dataDir)){
+            var inis=Directory.GetFiles(dataDir,"*.ini").OrderBy(x=>Path.GetFileName(x),StringComparer.OrdinalIgnoreCase).ToArray();
+            long totalLen=0,maxTicks=0;
+            foreach(var f in inis){var fi=new FileInfo(f);totalLen+=fi.Length;if(fi.LastWriteTimeUtc.Ticks>maxTicks)maxTicks=fi.LastWriteTimeUtc.Ticks;}
+            stamp="dir|"+inis.Length+"|"+totalLen+"|"+maxTicks;
+        }else return "";
+        lock(sync){
+            Tuple<string,string> cached;
+            if(hashCache.TryGetValue(carId,out cached)&&cached.Item1==stamp)return cached.Item2;
+        }
         string result="";
         if(File.Exists(acd)){
             using(var sha=SHA256.Create())using(var s=File.OpenRead(acd))
                 result=BitConverter.ToString(sha.ComputeHash(s)).Replace("-","");
-        }else{
-            string dataDir=Path.Combine(ac,"content","cars",carId,"data");
-            if(Directory.Exists(dataDir)){
-                using(var sha=SHA256.Create())using(var ms=new MemoryStream()){
-                    foreach(var f in Directory.GetFiles(dataDir,"*.ini").OrderBy(x=>Path.GetFileName(x),StringComparer.OrdinalIgnoreCase)){
-                        byte[] n=Encoding.UTF8.GetBytes(Path.GetFileName(f).ToLowerInvariant()+"=");
-                        byte[] b=File.ReadAllBytes(f);
-                        ms.Write(n,0,n.Length);ms.Write(b,0,b.Length);
-                    }
-                    result=BitConverter.ToString(sha.ComputeHash(ms.ToArray())).Replace("-","");
+        }else if(Directory.Exists(dataDir)){
+            using(var sha=SHA256.Create())using(var ms=new MemoryStream()){
+                foreach(var f in Directory.GetFiles(dataDir,"*.ini").OrderBy(x=>Path.GetFileName(x),StringComparer.OrdinalIgnoreCase)){
+                    byte[] n=Encoding.UTF8.GetBytes(Path.GetFileName(f).ToLowerInvariant()+"=");
+                    byte[] b=File.ReadAllBytes(f);
+                    ms.Write(n,0,n.Length);ms.Write(b,0,b.Length);
                 }
+                result=BitConverter.ToString(sha.ComputeHash(ms.ToArray())).Replace("-","");
             }
         }
-        lock(sync)hashCache[carId]=result;
+        lock(sync)hashCache[carId]=Tuple.Create(stamp,result);
         return result;
     }
 
@@ -522,12 +535,16 @@ public static class ModCatalog {
         string ac=Visibility.GameDir();
         if(string.IsNullOrEmpty(ac))throw new IOException("未找到神力科莎安装目录，无法准备自定义赛道或车辆的 AI 物理数据。");
         var sorted=uniqueModels.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
-        var keyBuilder=new StringBuilder(track.Key);
+        string trFolder=Path.Combine(ac,"content","tracks",track.Folder);
+        string trRoot=track.Layout.Length==0?trFolder:Path.Combine(trFolder,track.Layout);
+        string trModels=track.Layout.Length==0?"models.ini":"models_"+track.Layout+".ini";
+        var keyBuilder=new StringBuilder(track.Key)
+            .Append("|tr:")
+            .Append(FileStamp(Path.Combine(trFolder,trModels))).Append(',')
+            .Append(FileStamp(Path.Combine(trRoot,"data","surfaces.ini"))).Append(',')
+            .Append(FileStamp(Path.Combine(trRoot,"ai","fast_lane.ai")));
         foreach(string m in sorted){
-            string acd=Path.Combine(ac,"content","cars",m,"data.acd");
-            long len=File.Exists(acd)?new FileInfo(acd).Length:0;
-            long ticks=File.Exists(acd)?new FileInfo(acd).LastWriteTimeUtc.Ticks:0;
-            keyBuilder.Append('|').Append(m).Append(':').Append(len).Append(':').Append(ticks);
+            keyBuilder.Append('|').Append(m).Append(':').Append(CarDataHash(m));
         }
         string hash;
         using(var sha=SHA256.Create())

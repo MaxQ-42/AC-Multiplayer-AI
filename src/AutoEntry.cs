@@ -57,7 +57,7 @@ public static class AutoEntry{
         if(name=="")name=host?"AC Driver 1":"AC Driver 2";
         string config=Build(model,skin,track,features,laps,account,name);
         Clear();
-        string dir=Directory.Exists(@"D:\Codex工程\临时文件")?@"D:\Codex工程\临时文件\AC联机_4\LocalJoin":Path.Combine(Path.GetTempPath(),"AC-MultiplayerAI-Join");
+        string dir=Path.Combine(Path.GetTempPath(),"AC-MultiplayerAI-Join");
         Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,Guid.NewGuid().ToString("N")+".ini");
         File.WriteAllText(path,config,new UTF8Encoding(false));last=path;

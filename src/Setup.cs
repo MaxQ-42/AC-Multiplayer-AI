@@ -109,11 +109,19 @@ internal static class Setup {
         if(string.IsNullOrEmpty(from)||!Directory.Exists(from))return;
         SafeFolder(from);SafeFolder(Path.Combine(from,"profiles"));
         // Only personal preferences move. Never import peer credentials, executable tools, logs or Steam identities.
-        var files=new List<string>{"window-53.txt","比赛设置.ini","房主手动挡.cmpreset","profiles/last-group.txt","profiles/custom-groups.json","tools/update-sources.json","preferences.txt"};
+        var files=new List<string>{"window-53.txt","比赛设置.ini","房主手动挡.cmpreset","profiles/last-group.txt","profiles/custom-groups.json","profiles/free.json","tools/update-sources.json","preferences.txt"};
         files.AddRange(RaceSettings.ids.Select(id=>"profiles/"+id+".json"));
-        foreach(var f in files){
+        string oldProfiles=Path.Combine(from,"profiles");
+        if(Directory.Exists(oldProfiles)){
+            foreach(string p in Directory.GetFiles(oldProfiles,"custom_*.json")){
+                string name=Path.GetFileName(p);
+                if(Regex.IsMatch(name,@"^custom_[a-z0-9_]{2,32}\.json$"))files.Add("profiles/"+name);
+            }
+        }
+        foreach(var f in files.Distinct(StringComparer.OrdinalIgnoreCase)){
             var src=Inside(from,f);var dst=Inside(data,f);
-            if(!File.Exists(src)||new FileInfo(src).Length>65536||(File.GetAttributes(src)&FileAttributes.ReparsePoint)!=0)continue;
+            long cap=string.Equals(f,"profiles/custom-groups.json",StringComparison.OrdinalIgnoreCase)?524288L:65536L;
+            if(!File.Exists(src)||new FileInfo(src).Length>cap||(File.GetAttributes(src)&FileAttributes.ReparsePoint)!=0)continue;
             Directory.CreateDirectory(Path.GetDirectoryName(dst));
             File.Copy(src,dst,true);
             if(HashFile(src)!=HashFile(dst))throw new IOException("设置迁移失败，上一个版本仍可使用。");
@@ -220,6 +228,10 @@ internal static class Setup {
         File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"installed.id"),Channel);
     }
     internal static int Run(){
+        if(!HasPayload){
+            MessageBox.Show("当前程序为轻量在线更新壳（~0.6 MB），仅用于覆盖已安装的双端程序目录，不包含首次安装所需的联机组件与私人配对文件。\r\n\r\n首次安装请双击朋友私发的完整双端安装包；已安装用户请将本文件放入原安装目录或直接通过原程序的「设置与分享 → 在线更新」完成升级。",AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Information);
+            return 1;
+        }
         bool own;
         using(var guard=new Mutex(true,@"Local\ACRace_Install_"+Channel,out own)){
             if(!own){MessageBox.Show("已经在安装中，请等待当前窗口完成。",AppFiles.Name);return 1;}
@@ -285,8 +297,8 @@ internal static class Setup {
     internal static void VerifyFast(){
         var data=AppFiles.Root;
         SafeFolder(data);AppFiles.Verify(data);
-        if(!HasPayload)return;
         if(!File.Exists(Path.Combine(data,"tools","local-content.txt")))throw new IOException("同步清单缺失。");
+        if(!HasPayload)return;
         CheckManifest(data,false);
     }
 }

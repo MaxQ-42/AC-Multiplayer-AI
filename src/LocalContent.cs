@@ -72,9 +72,12 @@ internal static class LocalContent {
         return results;
     }
     internal static bool HasModel(string game,string id){
-        if(string.IsNullOrWhiteSpace(game)||!RaceSettings.ids.Any(group=>RaceSettings.Allowed(group,id)))return false;
+        if(string.IsNullOrWhiteSpace(game)||!ModCatalog.ValidFolderId(id))return false;
         var folder=Path.Combine(game,"content","cars",id);
-        return Directory.Exists(folder)&&Directory.Exists(Path.Combine(folder,"skins"))&&Directory.EnumerateFiles(folder,"*.kn5").Any(x=>new FileInfo(x).Length>1000000);
+        if(!Directory.Exists(folder)||!Directory.Exists(Path.Combine(folder,"skins")))return false;
+        if(!File.Exists(Path.Combine(folder,"data.acd"))&&!Directory.Exists(Path.Combine(folder,"data")))return false;
+        long minSize=Garage.IsBuiltIn(id)?1000000L:50000L;
+        return Directory.EnumerateFiles(folder,"*.kn5").Any(x=>new FileInfo(x).Length>minSize);
     }
     internal static int MissingSkins(string game,string[] cars){
         if(string.IsNullOrWhiteSpace(game))return 0;

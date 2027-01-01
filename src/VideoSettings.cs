@@ -16,8 +16,7 @@ internal static class LocalAppearance {
     internal static readonly Color Bg=Theme.Bg,Panel=Theme.Card,Edge=Theme.Edge,
         Light=Theme.Text,Muted=Theme.Dim,Red=Theme.Red;
     internal static string Backups(string group){
-        const string workspace=@"D:\Codex工程\工程文件";
-        var parent=Directory.Exists(workspace)?workspace:Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var parent=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(parent,Name,"回滚",group);
     }
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

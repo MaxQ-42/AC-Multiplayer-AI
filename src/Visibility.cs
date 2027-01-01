@@ -183,7 +183,7 @@ internal sealed class Visibility:Form {
     }
     internal static int RunSelfTest(){
             try{
-                var root=Path.Combine(Directory.Exists(@"D:\Codex工程\临时文件")?@"D:\Codex工程\临时文件\AC_NJ_3\v4video\tests":Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+                var root=Path.Combine(Path.GetTempPath(),"AC-MultiplayerAI-SelfTest",Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(root);var p=Path.Combine(root,"test.ini");var bak=Path.Combine(root,"copies");
                 var data=Encoding.UTF8.GetBytes("\uFEFF[BASIC]\r\nCONTROLLER=example\r\nIMPLEMENTATION=Pure LCS ; 测试\r\n[Other]\r\nIMPLEMENTATION=original\r\n");
                 File.WriteAllBytes(p,data);byte[] b,c;
