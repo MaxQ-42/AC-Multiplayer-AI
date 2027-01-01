@@ -167,6 +167,7 @@ partial class Dashboard:Form{
         if(opt.key=="Zone")zoneCaption=caption;
         if(opt.choices!=null){
             var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
+            if(opt.key=="Rolling")tooltip.SetToolTip(combo,"后视镜下方显示五灯，右侧显示跟车提示。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
             if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
             if(opt.key=="CornerG"||opt.key=="BrakeMps")tooltip.SetToolTip(combo,"仅作用于四款 Oreca 07 的 AI。自动按赛道选择，手动值随组别保存，换配置重开生效。");
             combos.Add(opt.key,combo);

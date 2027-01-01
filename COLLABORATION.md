@@ -4,8 +4,9 @@
 
 ## 1. 当前版本基线
 
-- **统一主干版本**：`v6.6.2`
+- **统一主干版本**：`v6.6.3`
 - **演进历程**：
+  - 6.6.3 将联机 HUD 拆为可拖动的五灯和跟车提示。服务器事件 ACMAI_Formation_663 增加场次、剩余距离和编队进度，保留原有房主控制文件。测试需覆盖自动与手动绿旗、重赛复位、拖动记忆及窄屏避让。
   - 6.6.2 增加赛道时区、内容监测、暖胎圈控制、CSP 绿旗与跟车提示、AI 争位、联机平滑与烟雾优化。每次构建前需将 src/plugin 两个 C# 文件一起编成单个服务插件。
   - Codex `6.2`：双端合一安装包（`Setup.cs`）、`HealthDialog` + `NetworkDialog`、全站深色滚动条（`DarkScroll.cs` / `CourseRail.cs`）、`VideoSettings.cs`、原生下拉框美化。
   - Antigravity + Codex `6.3`：融合单页滚轮逐车设置（`OpponentList`）、Mod 自动扫描与按需烘焙（`ModCatalog.cs`）、`NJ7` + `META7?` 校验与零成本在线热更新（`Updater.cs`），并经 Codex `gpt-6.3-astra` 联合复核闭环修复。
