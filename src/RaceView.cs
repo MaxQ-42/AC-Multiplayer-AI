@@ -23,7 +23,7 @@ internal static class RaceView {
     }
     static string Patch(string source,int index){
         string name=index==0?"PHYSICS_EXPERIMENTS":"SMOKE";
-        string[] values=index==0?new[]{"EXTRAPOLATE_STATE=4"}:new[]{"NEW_HEATING=1","LONG_LASTING_SMOKE=0","HEATING_EXTRA=0"};
+        string[] values=index==0?new[]{"EXTRAPOLATE_STATE=4"}:new[]{"NEW_HEATING=1","LONG_LASTING_SMOKE=0","HEATING_EXTRA=0","HEATING_EXTRA2=0"};
         string nl=source.Contains("\r\n")?"\r\n":"\n";
         string bom=source.StartsWith("\u00ef\u00bb\u00bf",StringComparison.Ordinal)?source.Substring(0,3):"";
         string src=source.Substring(bom.Length);

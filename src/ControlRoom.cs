@@ -50,6 +50,8 @@ static class ControlRoom{
         s.ForRoom(id);s.Validate();s.Course.EnsureValid(id,s.aiCount,s.humanCount);
         if(s["Rolling"]!=0&&(s.Course.Special||s.Course.AIIssue!=null||s.Course.Meters<250||s.Course.Folder=="trento-bondone"))
             throw new InvalidOperationException("该布局缺少完整的环赛路线或长度，无法滚动发车。请改用静止发车。");
+        if(s["Rolling"]>=2&&(s.aiCount<1||s.Course.Meters<850))
+            throw new InvalidOperationException("短暖胎需要至少 1 辆 AI 提供赛道路面和排位信息，环赛长度至少 850 米。可改用完整 1 圈或静止发车。");
         if(s.ServerLaps>150)throw new InvalidOperationException("开启滚动发车后另加一圈编队，正赛最多可设 149 圈。");
         if(s["Order"]==0&&s["Reverse"]!=0)throw new Exception("手动发车不支持倒序加赛，请改用常规循环。");
         if(s["Order"]==1&&s["Qualify"]==0&&s["Practice"]==0)throw new Exception("按圈速发车需要先设置练习或排位分钟数。");

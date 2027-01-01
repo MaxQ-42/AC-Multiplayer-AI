@@ -174,11 +174,11 @@ partial class Dashboard:Form{
         if(opt.choices!=null){
             var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
             if(opt.key=="Straight")tooltip.SetToolTip(combo,"实车参考校准戴通纳 2026 赛道上四款 Oreca 07 的高速预判。其他组合按允许跑满极速处理。");
-            if(opt.key=="Rolling")tooltip.SetToolTip(combo,"后视镜下方显示五灯，右侧显示跟车提示。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
+            if(opt.key=="Rolling")tooltip.SetToolTip(combo,"按当前布局计时门定位，最后赛段或第 2、3 赛段起步。收队后双列交错。短暖胎需 AI 和支持定位的 CSP，默认末段 60 km/h，不占正赛圈数。后视镜下方显示五灯，右侧提示车道。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
             if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
             if(opt.key=="CornerG"||opt.key=="BrakeMps")tooltip.SetToolTip(combo,"仅作用于四款 Oreca 07 的 AI。自动按赛道选择，手动值随组别保存，换配置重开生效。");
             combos.Add(opt.key,combo);
-            combo.SelectedIndexChanged+=(o,e)=>{if(busy)return;settings[opt.key]=combo.SelectedIndex;if(opt.key=="Order"||opt.key=="Reverse"){if((opt.key=="Order"||opt.key=="Reverse")&&combo.SelectedIndex!=0)settings.guestChooses=false;dirty=true;RefreshForm();}else Edited();};
+            combo.SelectedIndexChanged+=(o,e)=>{if(busy)return;settings[opt.key]=combo.SelectedIndex;if(opt.key=="Rolling")UpdateRollCaption();if(opt.key=="Order"||opt.key=="Reverse"){if((opt.key=="Order"||opt.key=="Reverse")&&combo.SelectedIndex!=0)settings.guestChooses=false;dirty=true;RefreshForm();}else Edited();};
         }else{
             var b=Put(c,new Meter{Minimum=opt.min,Maximum=opt.max,BackColor=card,AccessibleName=opt.title},12,dense?32:46,304,30);
             var n=Num(c,328,dense?34:48,79,opt.min,opt.max);
@@ -210,7 +210,7 @@ partial class Dashboard:Form{
             foreach(string key in new[]{"CornerG","BrakeMps"}){
                 var ctrl=combos[key];bool corner=key=="CornerG";
                 ctrl.Enabled=oreca;
-                var automatic=oreca?"自动 · "+(corner?(settings.trackKey=="rt_daytona-layout_imsa_2026"?"2.55":"1.75")+" g":(settings.trackKey=="rt_daytona-layout_imsa_2026"?"19.4":"15.4")+" m/s²"):"仅适用 Oreca 07";
+                var automatic=oreca?"自动 · "+(corner?(settings.trackKey=="rt_daytona-layout_imsa_2026"?"2.20":"1.75")+" g":(settings.trackKey=="rt_daytona-layout_imsa_2026"?"19.0":"15.4")+" m/s²"):"仅适用 Oreca 07";
                 if(ctrl.Items[0].ToString()!=automatic)ctrl.Items[0]=automatic;
             }
         }
@@ -1565,17 +1565,3 @@ partial class Dashboard:Form{
     }
 #endif
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-

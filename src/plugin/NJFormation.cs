@@ -2,6 +2,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Numerics;
+using AssettoServer.Server.Ai.Physics;
 using System.Globalization;
 using System.Collections.Generic;
 using System.Threading;
@@ -23,17 +25,67 @@ public sealed class FormationModule : AssettoServerModule {
     protected override void Load(ContainerBuilder builder) {
         var fields=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|');
         if(fields.Length!=12)throw new InvalidDataException("Invalid formation configuration");
-        NJAttack.Attack.FormationActive=fields[3]=="1";
-        if(fields[3]=="1")builder.RegisterType<Formation>().As<IHostedService>().SingleInstance();
+        builder.RegisterType<Presentation>().As<IHostedService>().SingleInstance();
+        NJAttack.Attack.FormationActive=(fields[3]=="1"||fields[3].StartsWith("2:",StringComparison.Ordinal));
+        if((fields[3]=="1"||fields[3].StartsWith("2:",StringComparison.Ordinal)))builder.RegisterType<Formation>().As<IHostedService>().SingleInstance();
         if(fields[10]=="1" && fields[0]=="rt_daytona" && fields[11]=="layout_imsa_2026")
             builder.RegisterType<Banking>().As<IHostedService>().SingleInstance();
         if(fields[4]=="1")builder.RegisterType<NJAttack.Attack>().As<IHostedService>().SingleInstance();
     }
 }
 
+// Recompute only the values sent for server-controlled race cars. The
+// rigid-body origin, wheel colliders, tyre forces and human packets are untouched.
+public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBotPhysicsWorld? physics=null):IHostedService {
+    readonly List<AiState> active=new(40);
+    bool announced;
+    public Task StartAsync(CancellationToken token){
+        if(physics!=null)server.Update+=Output;
+        return Task.CompletedTask;
+    }
+    public Task StopAsync(CancellationToken token){server.Update-=Output;return Task.CompletedTask;}
+    public static byte Wheel(float linear,float radius){
+        if(!float.IsFinite(linear)||!float.IsFinite(radius)||radius<.12f||Math.Abs(linear)<.15f)return 100;
+        float code=MathF.Log10(1+MathF.Abs(linear)/radius)*20;
+        return (byte)(100+Math.Clamp((int)MathF.Round(code)*Math.Sign(linear),-99,99));
+    }
+    public static float Drop(float speed)=>.008f+.022f*Math.Clamp(speed*speed/(85f*85f),0,1);
+    void Output(ACServer s,EventArgs e){
+        try{
+            active.Clear();
+            foreach(var car in manager.EntryCars)
+                if(car.AiControlled)car.GetInitializedStates(active);
+            foreach(var ai in active){
+                var car=ai.EntryCar;
+                if(!car.AiControlled||physics==null||!physics.TryGetBotState(car.SessionId,out var state))continue;
+                bool oreca=car.Model is "yzd_oreca_07_imsa" or "yzd_oreca_07_2022" or "yzd_oreca_07_2021" or "yzd_oreca_07_2017";
+                float v=state.ForwardSpeed;
+                if(!float.IsFinite(v))continue;
+                // Derive every sample from the unmodified physics output, even
+                // on repeated sends of a single frozen or reconnected frame.
+                if(oreca)ai.Status.Position=state.ProtocolPosition-Vector3.Transform(Vector3.UnitY*Drop(v),state.Orientation);
+                float radius=oreca?.355f:car.TyreDiameterMeters*.5f;
+                if(radius<.15f||radius>.8f||!float.IsFinite(radius))continue;
+                float steer=Math.Clamp(state.SteeringAngleRadians,-.58f,.58f);
+                float side=oreca?Math.Clamp(MathF.Tan(steer)*.79f/3.01f,-.18f,.18f):0;
+                float front=1/MathF.Cos(steer);
+                var wheels=ai.Status.TyreAngularSpeed;
+                wheels[0]=Wheel(v*(1+side)*front,radius);wheels[1]=Wheel(v*(1-side)*front,radius);
+                wheels[2]=Wheel(v*(1+side),radius);wheels[3]=Wheel(v*(1-side),radius);
+                if(!announced){
+                    Log.Information("[AIView] rolling speeds active for {Count} AI, Oreca correction {Drop} mm",active.Count,oreca?1000*Drop(v):0);
+                    announced=true;
+                }
+            }
+        }catch(Exception ex){server.Update-=Output;Log.Warning(ex,"[AIView] returning to original race telemetry");}
+    }
+}
+
 // The server is the only authority. No incoming network commands, voting or remote toggles.
-[OnlineEvent(Key="ACMAI_Formation_664")]
+[OnlineEvent(Key="ACMAI_Formation_671")]
 public sealed class Notice:OnlineEvent<Notice>{
+    [OnlineEventField(Name="sector")] public byte Sector;
+    [OnlineEventField(Name="lane")] public byte Lane;
     [OnlineEventField(Name="stage")] public byte Stage;
     [OnlineEventField(Name="spacing")] public byte Spacing;
     [OnlineEventField(Name="crossed")] public byte Crossed;
@@ -49,6 +101,7 @@ public sealed class Notice:OnlineEvent<Notice>{
 }
 
 public sealed class Pacer {
+    public bool Short {get;set;}
     public int Cruise {get;}
     public double Length {get;}
     public int Phase {get;private set;}
@@ -113,29 +166,53 @@ public sealed class Pacer {
             if(Phase==2)Stage=3;
             if(Phase==3)Stage=4;
             // Only IMSA leads into the signal. WEC stays steady until lights out.
-            if(left<=launch && launch>Signal){
+            if(!Short&&left<=launch && launch>Signal){
                 Pace=Mix(pack,Math.Min(line,pack+12),(launch-left)/(launch-Signal));Stage=5;
             }
         }
+        // Let the back rows clear their grid boxes before asking the pole car
+        // for cruising speed, especially when the timing gate is in a chicane.
+        if(Short&&Phase==1)Pace=Math.Min(Pace,Mix(38,Math.Min(Cruise,entry+20),(elapsed-2500)/14000d));
+        if(Short&&PairedGrid&&Phase==1){Phase=2;Stage=3;}
         if(laps>=1||Progress>=1.0001||Signal>0&&left<=Signal)Release(false);
         if(elapsed>=Math.Max(90000,45000+Length*3600/Math.Min(Math.Min(Cruise,80),Math.Min(entry,pack))*2.25))Release();
     }
-    public double GapTarget(int index,double leader,double car,double front=-99){
+    // Same staggered pattern as the local RollingStart guide: 9 m free
+    // gap + 5 m car length, with a half-row offset in the second file.
+    public const double Row=14;
+    public double Align(int index,double car){
+        if(Free||car>=1)return 0;
+        if(Short&&PairedGrid)return 1;
+        if(Phase<2)return 0;
+        double zone=Math.Min(gather-Remaining,Length*(car-(daytona?.729:0)));
+        double start=Math.Min(30,index*1.25);
+        return Blend((zone-start)/(145-start));
+    }
+    public bool PairedGrid {get;set;}
+    public double Close=>Short&&PairedGrid?1:Phase<2?0:Blend((gather-Remaining-125)/Math.Max(100,gather*.56));
+    public double Interval(double align)=>Spacing+(Row*.5-Spacing)*Close*align;
+    public double GapTarget(int index,double leader,double car,double front=-99,bool paired=false){
         if(Released){
             if(Free||car>=1)return double.PositiveInfinity;
             // Light is green. Ramp the ceiling over each car's run to the
             // line, never change its actual acceleration, power or position.
             double run=Math.Clamp(1-(1-car)*Length/Math.Max(1,Signal),0,1);
-            double from=style==1&&Signal>0?Math.Min(line,pack+12):pack;
+            double from=!Short&&style==1&&Signal>0?Math.Min(line,pack+12):pack;
             return Math.Sqrt(from*from+(line*line-from*from)*run);
         }
-        double delta=(leader-car)*Length-index*Spacing;
-        double headroom=Legacy?12:Phase==3?5:24;
+        double interval=Interval(Align(index,car));
+        double desired=paired?interval*2:Spacing;
+        double delta=(leader-car)*Length-index*interval;
+        double headroom=Phase>=2?29:Legacy?16:24;
+        if(Short&&delta>34)headroom+=Math.Min(16,(delta-34)*.23);
         double cap=index==0?Pace:Pace+Math.Clamp(delta*(Legacy?1.2:.68),-Pace*(Legacy?.70:.32),headroom);
-        if(index!=0&&front> -2){
+        if(index!=0&&front>car){
             double gap=(front-car)*Length;
-            if(gap<Spacing)cap=Math.Min(cap,Math.Max(10,Pace+(gap-Spacing)*3.2));
-            else if(!Legacy)cap=Math.Min(cap,Pace+4+1.35*(gap-Spacing));
+            // A side-by-side pair can swap its spline order. Negative signed
+            // gaps are never grounds for braking; actual obstacles remain under
+            // the native collision and following controller.
+            if(gap<desired)cap=Math.Min(cap,Math.Max(Pace*.76,Pace+(gap-desired)*2.1));
+            else if(!Legacy)cap=Math.Min(cap,Pace+5+1.35*(gap-desired));
         }
         if(daytona&&!Legacy){
             double bend=Blend((car-.115)/.035)*Blend((.215-car)/.028);
@@ -226,16 +303,24 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         string path=Path.Combine(AppContext.BaseDirectory,"formation-662.txt");
         var fields=File.ReadAllText(path).Trim().Split('|');
         if(fields.Length!=12||fields[0]!=config.Server.Track.Split('/').Last())throw new InvalidDataException("Formation setting does not match selected track");
+        var split=fields[3].Split(':');
+        shortMode=split[0]=="2";
+        if(shortMode){
+            if(split.Length!=3||!int.TryParse(split[1],out sector)||sector<2||sector>65
+               ||!int.TryParse(split[2],out int unit)||unit<10000||unit>=990000)
+                throw new InvalidDataException("Invalid timing gate");
+            startFraction=unit*.000001f;
+        }
         cruise=int.Parse(fields[1],CultureInfo.InvariantCulture);
         meters=int.Parse(fields[2],CultureInfo.InvariantCulture);
         mode=int.Parse(fields[5],CultureInfo.InvariantCulture);roll=int.Parse(fields[6],CultureInfo.InvariantCulture);
         pack=int.Parse(fields[7],CultureInfo.InvariantCulture);line=int.Parse(fields[8],CultureInfo.InvariantCulture);
         zone=int.Parse(fields[9],CultureInfo.InvariantCulture);
         daytona=fields[0]=="rt_daytona"&&fields[11]=="layout_imsa_2026";
-        pacer=NewPacer();lastStage=-1;
+        pacer=NewPacer();pacer.Short=shortMode;pacer.PairedGrid=shortMode&&meters*(1-startFraction)<=Math.Min(1250,meters*.26)&&(!daytona||startFraction>=.729f);lastStage=-1;
         _=initial.Method;
         _=Notice.PacketType;
-        scripts.AddScript(Hud,"formation-664.lua");
+        scripts.AddScript(Hud,"formation-671.lua");
         server.Update+=Update;
         Log.Information("[Formation] host enabled. Cruise {Cruise} km/h, {Meters} m, local {Zone} {Time}",cruise,meters,weather.CurrentDateTime.Zone.Id,weather.CurrentDateTime.ToString());
         return Task.CompletedTask;
@@ -250,12 +335,182 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
     }
     void Begin(SessionState state,byte[] grid){
         NJAttack.Attack.FormationActive=true;Restore();session=state;sessionKey=Guid.NewGuid().ToString("N");checkGo=0;
-        order=grid;
+        order=grid;pole=0;shortReady=false;plan=null;retry=0;originalGrid.Clear();
         Array.Clear(seen);Array.Clear(positions);Array.Clear(prev);
         gridId=unchecked((byte)(gridId+1));
-        lastPhase=-1;lastNotice=-5000;done=false;greenAt=0;
-        pacer=NewPacer();lastStage=-1;
-        Log.Information("[Formation] new grid, {Count} cars, one formation lap",order.Length);
+        lastPhase=-1;lastNotice=-5000;done=false;greenAt=0;compression=peakGap=0;
+        pacer=NewPacer();pacer.Short=shortMode;pacer.PairedGrid=shortMode&&meters*(1-startFraction)<=Math.Min(1250,meters*.26)&&(!daytona||startFraction>=.729f);lastStage=-1;
+        Log.Information("[Formation] new grid, {Count} cars, short mode {Short}",order.Length,shortMode);
+    }
+    // Only steer the pursuit line. Native contact avoidance, steering limits,
+    // brakes and tyre dynamics remain active. Never relocate the car.
+    const System.Reflection.BindingFlags Private=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+    static readonly System.Reflection.FieldInfo lane=typeof(AiState).GetField("_lateralOffsetMeters",Private)!,
+        demand=typeof(AiState).GetField("_targetLateralOffsetMeters",Private)!,
+        splineField=typeof(AiState).GetField("_spline",Private)!;
+    int pole;
+    int Side(int i)=>((i&1)==0?1:-1)*(pole==0?1:pole);
+    void LockPole(){
+        if(pole!=0)return;
+        // Prefer the lateral separation of a whole grid pair. Each authored
+        // fast line can run off-centre, so a single offset can be misleading.
+        for(int j=0;j+1<order.Length;j+=2){
+            var one=manager.EntryCars[order[j]].GetRaceAiStateSnapshot();
+            var two=manager.EntryCars[order[j+1]].GetRaceAiStateSnapshot();
+            if(one==null||two==null)continue;
+            float d=one.Value.LateralOffsetMeters-two.Value.LateralOffsetMeters;
+            if(Math.Abs(d)<1.4f)continue;
+            pole=Math.Sign(d);return;
+        }
+    }
+    static void Arrange(AiState ai,int side,double align){
+        if(align<=0||ai.IsOvertaking||ai.CurrentSpeed<3)return;
+        var spline=(AssettoServer.Server.Ai.Splines.AiSpline)splineField.GetValue(ai)!;
+        ref readonly var point=ref spline.Points[ai.CurrentSplinePointId];
+        float l=point.SideLeft,r=point.SideRight,width=l+r;
+        if(!float.IsFinite(width)||l<0||r<0||width<6.6f)return;
+        float spread=Math.Clamp(width*.24f,1.6f,2.55f);
+        float aim=Math.Clamp((r-l)*.5f+side*spread,1.55f-l,r-1.55f)*(float)align;
+        float prev=(float)lane.GetValue(ai)!;
+        float goal=prev+Math.Clamp(aim-prev,-.115f,.115f);
+        demand.SetValue(ai,aim);
+        lane.SetValue(ai,goal);
+    }
+    // Short rolling start. Plan the entire grid before moving a single car.
+    // Only issue the game's native grid packet during the stationary countdown.
+    sealed record Place(int Point,RaceGridPose Pose,Vector3 Forward,AiState? Bot);
+    bool shortMode,shortReady;
+    int sector;float startFraction;
+    Place[]? plan;
+    long retry;
+    readonly Dictionary<byte,(Vector3 Pos,Vector3 Dir)> originalGrid=new();
+    static readonly System.Reflection.FieldInfo raceLayout=typeof(AiState).GetField("_raceLayout",Private)!,
+        world=typeof(AiState).GetField("_racePhysicsWorld",Private)!;
+    static readonly System.Reflection.MethodInfo ground=typeof(RaceBotPhysicsWorld).GetMethod("TryGetTrackSurface",Private)!;
+    Place[] ShortPlan(){
+        var bots=new AiState?[order.Length];
+        for(int i=0;i<order.Length;i++){
+            var car=manager.EntryCars[order[i]];
+            if(!car.AiControlled)continue;
+            scratch.Clear();car.GetInitializedStates(scratch);
+            bots[i]=scratch.FirstOrDefault()??throw new InvalidDataException("Grid is not ready");
+        }
+        var seed=bots.FirstOrDefault(x=>x!=null)??throw new InvalidDataException("Missing surface reference");
+        var track=(AssettoServer.Server.Ai.Splines.AiSpline)splineField.GetValue(seed)!;
+        var layout=(RaceSplineLayout)raceLayout.GetValue(seed)!;
+        var physics=world.GetValue(seed);
+        var point=track.Points;
+        float length=layout.LengthMeters;
+        int count=order.Length;
+        if(layout.IsPointToPoint||Math.Abs(length-meters)>meters*.12f||length<850)throw new InvalidDataException("Invalid short route");
+        float head=startFraction*length;
+        bool early=length-head>Math.Min(1250,length*.26f)||daytona&&startFraction<.729f;
+        float spacing=early?12:7;
+        if(head-spacing*(count-1)<length*.16f||length-head<Math.Max(200,pacer.Signal+75))
+            throw new InvalidDataException("Grid too close to timing line");
+        var grid=new Place[count];
+        int j=layout.Route.Count-1;
+        for(int i=0;i<count;i++){
+            float wanted=head-spacing*i;
+            while(j>0&&layout.DistanceFromStart(layout.Route[j],0,point)>wanted)j--;
+            if(j<1||j+1>=layout.Route.Count)throw new InvalidDataException("Missing grid spline");
+            int id=layout.Route[j];
+            var p=point[id];
+            var heading=Vector3.Normalize(point[layout.Route[j+1]].Position-point[layout.Route[j-1]].Position);
+            var across=Vector3.Normalize(Vector3.Cross(Vector3.UnitY,heading));
+            float w=p.SideLeft+p.SideRight;
+            if(!float.IsFinite(w)||w<(early?3.6f:6.6f)||p.SideLeft<0||p.SideRight<0)throw new InvalidDataException("Narrow grid");
+            float shift=early?Math.Clamp(0,1.45f-p.SideLeft,p.SideRight-1.45f):
+                (p.SideRight-p.SideLeft)*.5f+Side(i)*Math.Clamp(w*.24f,1.6f,2.55f);
+            var pos=p.Position+heading*(wanted-layout.DistanceFromStart(id,0,point))+across*shift;
+            object[] hit={pos,0f,Vector3.Zero,true};
+            if(!(bool)ground.Invoke(physics,hit)!||!float.IsFinite(pos.LengthSquared()))throw new InvalidDataException("No drivable surface");
+            pos.Y=(float)hit[1];
+            var up=(Vector3)hit[2];
+            if(!float.IsFinite(pos.Y)||up.Y<.84f||Math.Abs(pos.Y-p.Position.Y)>1.9f)throw new InvalidDataException("Invalid spawn height");
+            var right=Vector3.Normalize(Vector3.Cross(up,heading));
+            var fwd=Vector3.Normalize(Vector3.Cross(right,up));
+            var q=Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateWorld(Vector3.Zero,-fwd,up));
+            if(!float.IsFinite(q.LengthSquared()))throw new InvalidDataException("Undefined start orientation");
+            for(int k=0;k<i;k++)if(Vector3.Distance(grid[k].Pose.Position,pos)<5.8f)throw new InvalidDataException("Grid overlap");
+            grid[i]=new Place(id,new RaceGridPose(pos,Quaternion.Normalize(q)),fwd,bots[i]);
+        }
+        return grid;
+    }
+    void CancelShort(string reason){
+        foreach(var pair in originalGrid){
+            var car=manager.EntryCars[pair.Key];
+            if(car.Client?.HasSentFirstUpdate==true&&car.Status.Velocity.Length()<1.5f)
+                car.Client.SendTeleportCarPacket(pair.Value.Pos,pair.Value.Dir);
+        }
+        originalGrid.Clear();pacer.Release();Restore();done=true;Publish(4);
+        NJAttack.Attack.FormationActive=false;
+        Log.Warning("[Formation] Short start cancelled, standing grid: {Reason}",reason);
+        manager.BroadcastChat("Short start unavailable - standing start, no formation lap.");
+    }
+    bool PrepareShort(long now,long elapsed){
+        if(shortReady)return true;
+        if(elapsed< -9500)return false;
+        if(elapsed> -1300){CancelShort("unconfirmed grid");return false;}
+        if(now<retry)return false;
+        retry=now+400;
+        try{
+            plan??=ShortPlan();
+            bool confirmed=true;
+            for(int i=0;i<order.Length;i++){
+                if(plan[i].Bot!=null)continue;
+                var car=manager.EntryCars[order[i]];
+                if(car.Client?.HasSentFirstUpdate!=true){confirmed=false;continue;}
+                var pos=car.Status.Position;
+                if(Vector3.Distance(pos,plan[i].Pose.Position)<4)continue;
+                confirmed=false;
+                if(car.Status.Velocity.Length()>1.5f||pos.LengthSquared()<.01f)continue;
+                var dir=-Vector3.Transform(Vector3.UnitZ,Quaternion.CreateFromYawPitchRoll(-car.Status.Rotation.X,-car.Status.Rotation.Y,-car.Status.Rotation.Z));
+                originalGrid.TryAdd(order[i],(pos,dir));
+                car.Client.SendTeleportCarPacket(plan[i].Pose.Position,-plan[i].Forward);
+            }
+            if(!confirmed)return false;
+            // Recheck the whole grid before committing the AI side.
+            // A late human may have disconnected or changed cars meanwhile.
+            for(int i=0;i<order.Length;i++){
+                var c=manager.EntryCars[order[i]];
+                if(plan[i].Bot==null){
+                    if(c.Client?.HasSentFirstUpdate!=true||c.Status.Velocity.Length()>1.5f||
+                        !(Vector3.Distance(c.Status.Position,plan[i].Pose.Position)<4))return false;
+                }else if(!c.AiControlled||!plan[i].Bot!.Initialized)return false;
+            }
+            foreach(var spot in plan)spot.Bot?.Teleport(spot.Point,spot.Pose);
+            Array.Clear(seen);shortReady=true;
+            Log.Information("[Formation] verified sector {Sector} start, {Count} cars from point {Point}",sector,plan.Length,plan[0].Point);
+            manager.BroadcastChat("Sector formation: follow the HUD. Form two files in the last zone.");
+            return true;
+        }catch(Exception ex){
+            Log.Warning(ex,"[Formation] cannot build short grid");
+            CancelShort(ex.Message);return false;
+        }
+    }
+    readonly double[] livePositions=new double[256];
+    double splitAt,compression,peakGap;
+    void MonitorPack(double lead){
+        if(pacer.Released||pacer.Phase==0){compression=0;return;}
+        int n=0;
+        foreach(byte slot in order){
+            if(!current[slot]||lead-positions[slot]>.55)continue;
+            livePositions[n++]=positions[slot];
+        }
+        Array.Sort(livePositions,0,n);
+        double widest=0,split=0;
+        for(int j=1;j<n;j++){
+            double distance=(livePositions[j]-livePositions[j-1])*meters;
+            if(distance>widest){widest=distance;split=(livePositions[j]+livePositions[j-1])*.5;}
+        }
+        peakGap=Math.Max(peakGap,widest);
+        // Only trim the leading group on open sections. A stopped car, a
+        // pit reset or a missing client must not hold the whole race hostage.
+        double want=widest<Math.Min(550,meters*.32)&&pacer.Phase==1&&pacer.Stage!=2
+            ?Math.Clamp((widest-36)/100,0,1):0;
+        if(want>0)splitAt=split;
+        compression+=Math.Clamp(want-compression,-.035,.025);
     }
     double? Distance(EntryCar car){
         if(car.AiControlled)return car.GetRaceAiStateSnapshot()?.LapProgress;
@@ -285,6 +540,8 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         if(done||order.Length==0)return;
         long elapsed=state.SessionTimeMilliseconds;
         if(state.IsStoppedByRaceControl)return;
+        if(elapsed<1200&&!shortReady)LockPole();
+        if(shortMode&&!PrepareShort(now,elapsed))return;
         Array.Clear(current);
         double far=-1;
         for(int i=0;i<order.Length;i++){
@@ -292,7 +549,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             double? sample=Distance(car);
             if(sample is not double u||!double.IsFinite(u)||u<0||u>1)continue;
             if(!seen[id]||elapsed<0){
-                positions[id]=u>.5?u-1:u;seen[id]=true;
+                positions[id]=u>.5&&!shortReady?u-1:u;seen[id]=true;
             }else{
                 double delta=u-prev[id];delta-=Math.Round(delta);
                 // A teleport or pit reset must never produce a spurious green flag.
@@ -306,6 +563,8 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             pacer.Release();Log.Information("[Formation] host requested GREEN");
         }
         int phase=pacer.Phase;
+        MonitorPack(far);
+        if(phase==4&&lastPhase!=phase)Log.Information("[Formation] maximum pack gap {Gap:F1} m",peakGap);
         if(pacer.Released&&greenAt==0){greenAt=now;if(pacer.Free)Restore();}
         if(greenAt!=0&&now-greenAt>5500&&
            (pacer.Free||now-greenAt>=32000||order.All(id=>!current[id]||positions[id]>=1))){
@@ -319,10 +578,10 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         if(phase!=lastPhase){
             Publish(phase);
             manager.BroadcastChat(phase switch {
-                0=>"Rolling start: one formation lap after lights out.",
+                0=>shortReady?"Short formation: no passing until GREEN.":"Rolling start: one formation lap after lights out.",
                 1=>"Formation: follow the changing target speed. No overtaking.",
-                2=>"Form up, hold position. Approach the start line.",
-                3=>"Stay in line. Wait for GREEN.",
+                2=>"Staggered double file: follow your HUD lane and gap.",
+                3=>"Stay in your lane. Wait for GREEN.",
                 _=>pacer.Free?"GREEN - race now!":"GREEN - accelerate, hold position until crossing the start line."
             });
             Log.Information("[Formation] phase {Phase} after {Seconds}s; leader {Progress:F3}, laps {Laps}",phase,elapsed/1000,pacer.Progress,state.LeaderLapCount);
@@ -330,9 +589,13 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         }
         for(int i=0;i<order.Length;i++){
             byte id=order[i];var car=manager.EntryCars[id];
-            double lead=seen[order[0]]&&far-positions[order[0]]<.12?positions[order[0]]:far;
-            int prior=i-1;
-            while(prior>=0&&!current[order[prior]])prior--;
+            double lead=far;
+            double align=current[id]?pacer.Align(i,positions[id]):0;
+            bool paired=align>.8;
+            int step=paired?2:1;
+            int prior=i-step;
+            while(prior>=0&&!current[order[prior]])prior-=step;
+            if(prior<0)prior=-1;
             double front=prior<0?-99:positions[order[prior]];
             ushort gap=ushort.MaxValue;
             if(current[id]&&prior>=0){
@@ -340,7 +603,21 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                 if(m< -1)gap=65534;
                 else if(m<6553.3)gap=(ushort)Math.Clamp((int)Math.Round(10*m),0,65533);
             }
-            double speed=seen[id]?pacer.GapTarget(i,lead,positions[id],front):pacer.Pace;
+            double actualFront=front;
+            if(!pacer.Released&&current[id]&&car.AiControlled){
+                // Solve the speed against the nearest real predecessor, even
+                // when the row behind has slipped half a car length ahead.
+                actualFront=-99;
+                for(int k=0;k<order.Length;k++){
+                    var other=order[k];
+                    if(other==id||!current[other]||positions[other]<=positions[id])continue;
+                    if(paired&&((k^i)&1)!=0)continue;
+                    if(actualFront< -2||positions[other]<actualFront)actualFront=positions[other];
+                }
+            }
+            double speed=seen[id]?pacer.GapTarget(i,lead,positions[id],actualFront,paired):pacer.Pace;
+            if(!pacer.Released&&current[id]&&compression>0&&positions[id]>splitAt)
+                speed=Math.Min(speed,pacer.Pace*(1-.14*compression));
             bool released=pacer.Released&&(pacer.Free||!current[id]||positions[id]>=1);
             if(car.AiControlled){
                 scratch.Clear();car.GetInitializedStates(scratch);
@@ -355,6 +632,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                     // Suppress voluntary passes only. Keep the native stopped-obstacle path active.
                     if(!passAfter.ContainsKey(ai))passAfter[ai]=(long)cooldown.GetValue(ai)!;
                     cooldown.SetValue(ai,now+500L);
+                    if(align>0)Arrange(ai,Side(i),align);
                     float cap=Math.Min(normal,(float)(speed/3.6));
                     initial(ai,cap);ceiling(ai,Math.Min(cap,ai.MaxSpeed));
                     if(ai.TargetSpeed>cap)target(ai,cap);
@@ -363,7 +641,8 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                 double progress=pacer.Released?1:Math.Clamp(pacer.Progress,0,1);
                 if(pacer.Released&&now-greenAt>5500)continue;
                 try{driver.SendPacket(new Notice{
-                    Stage=pacer.Stage,Spacing=(byte)Math.Round(pacer.Spacing*10),Crossed=(byte)(released?1:0),
+                    Sector=(byte)(shortMode?sector:0),Lane=align>.05?(byte)(Side(i)<0?1:2):(byte)0,
+                    Stage=pacer.Stage,Spacing=(byte)Math.Min(255,Math.Round((paired?pacer.Interval(align)*2:pacer.Spacing)*10)),Crossed=(byte)(released?1:0),
                     Grid=gridId,Remaining=(uint)Math.Ceiling((1-progress)*meters),Progress=(byte)Math.Floor(progress*100),
                     Gap=gap,Ahead=(byte)(prior+1),Phase=(byte)phase,Pace=(byte)Math.Round(pacer.Pace),
                     Slot=(byte)(i+1),Speed=released||!double.IsFinite(speed)?(byte)0:(byte)Math.Clamp(Math.Round(speed),0,250)
@@ -400,8 +679,8 @@ local function deselect()
   preview=false
 end
 ac.OnlineEvent({
-  ac.StructItem.key('ACMAI_Formation_664'),
-  stage=ac.StructItem.byte(), spacing=ac.StructItem.byte(), crossed=ac.StructItem.byte(),
+  ac.StructItem.key('ACMAI_Formation_671'),
+  sector=ac.StructItem.byte(), lane=ac.StructItem.byte(), stage=ac.StructItem.byte(), spacing=ac.StructItem.byte(), crossed=ac.StructItem.byte(),
   remaining=ac.StructItem.uint32(), gap=ac.StructItem.uint16(),
   progress=ac.StructItem.byte(), grid=ac.StructItem.byte(), ahead=ac.StructItem.byte(),
   phase=ac.StructItem.byte(), pace=ac.StructItem.byte(), slot=ac.StructItem.byte(), speed=ac.StructItem.byte()
@@ -413,7 +692,7 @@ ac.OnlineEvent({
     deselect()
   elseif greenAt and m.phase~=4 then return end
   if m.phase==4 and not greenAt then greenAt=now end
-  packet={stage=m.stage,spacing=m.spacing,crossed=m.crossed,phase=m.phase,slot=m.slot,ahead=m.ahead,pace=m.pace,speed=m.speed,
+  packet={sector=m.sector or 0,lane=m.lane or 0,stage=m.stage,spacing=m.spacing,crossed=m.crossed,phase=m.phase,slot=m.slot,ahead=m.ahead,pace=m.pace,speed=m.speed,
           gap=m.gap,remaining=m.remaining,progress=m.progress,grid=m.grid}
   expiry=now+1.8
   hidden=false
@@ -495,6 +774,7 @@ local function describe(s,actual)
   end
   local front=s.slot>1 and s.ahead>0
   local who=s.slot==1 and '领车' or front and ('跟 P'..s.ahead) or '待同步'
+  if s.lane>0 and not front then who='列首' end
   local gap=s.gap/10
   local desired=s.spacing/10
   local meta='领车距线 '..distance(s.remaining)
@@ -509,12 +789,15 @@ local function describe(s,actual)
     if gap<desired-3 then advice,tone='车距过近 · 轻收油',red
     elseif gap>desired+8 then advice,tone='平稳跟上前车',amber
     elseif gap>desired+3 then advice='缓慢缩小车距' end
+  elseif s.lane>0 then
+    mark=s.slot==1 and '控制节奏' or '错后 7 m'
+    advice='保持本列 · 等待绿旗'
   elseif s.slot>1 then
     advice='保持顺位 · 等待前车数据'
   end
   if s.stage==5 and tone==white then advice='平稳提速 · 等待绿旗' end
   if s.phase==0 then
-    advice,tone='灯灭后依次跟车',white
+    advice,tone=s.sector>0 and ('第 '..s.sector..' 赛段 · 灯灭跟车') or '灯灭后依次跟车',white
     meta='拖动调整位置  ·  双击复位'
   elseif actual>s.speed+6 and tone~=red then
     advice,tone='超过目标速度 · 减速',red
@@ -544,7 +827,8 @@ local function drawGuide(k,hover)
   ui.pushDWriteFont(font)
   label('P'..s.slot,24,2,9,76,46,white)
   label(who,16,2,43,76,71,green and mint or muted)
-  label((s.phase==0 or green) and stages[s.phase] or titles[s.stage] or stages[s.phase],20,90,3,194,31,accent,-1)
+  local lane=s.lane==1 and '左列' or '右列'
+  label((s.phase==0 or green) and stages[s.phase] or s.lane>0 and (lane..'交错') or titles[s.stage] or stages[s.phase],20,90,3,194,31,accent,-1)
   label(mark,17,193,4,332,31,green and mint or tone==red and red or white,1)
   label(advice,19,90,29,336,56,tone,-1)
   label(meta,14,90,55,338,78,muted,-1)
@@ -650,7 +934,7 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
     readonly Dictionary<AiState,RaceSplineLayout> originals=new();
     static readonly Action<AiState,float> limit=typeof(AiState).GetProperty("TargetSpeed")!
         .GetSetMethod(true)!.CreateDelegate<Action<AiState,float>>();
-    RaceSplineLayout? tuned;
+    readonly Dictionary<float,RaceSplineLayout> plans=new();
     long next;
     public Task StartAsync(CancellationToken ct){
         try{
@@ -667,12 +951,33 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
         originals.Clear();
     }
     public Task StopAsync(CancellationToken ct){server.Update-=Update;Reset();return Task.CompletedTask;}
-    // Distance fractions and the sustained (not peak) reference in km/h.
-    static double Reference(double p){
-        if(p>=.466 && p<=.613)return Math.Min(307,255+(p-.466)*390);
-        if(p>=.775 && p<=.934)return Math.Min(309,264+(p-.775)*362);
-        if(p>.934 || p<.024)return 309;
+    // Sparse landmarks on the verified line (metres). Interpolate by actual
+    // distance: a fixed grip divisor used to slow the banks when a driver
+    // lowered the cornering setting. Keep the native braking envelope.
+    static readonly (float Start,float End,float In,float Out)[] banks={
+        (0,143,315,315),
+        (2650,2960,285,301),(2960,3240,301,311),(3240,3495,311,315),
+        (4410,4670,285,301),(4670,4930,301,312),(4930,5710,312,315)
+    };
+    static float Reference(float at){
+        foreach(var w in banks)
+            if(at>=w.Start&&at<=w.End)
+                return w.In+(w.Out-w.In)*(at-w.Start)/(w.End-w.Start);
         return 0;
+    }
+    static float Calibrate(float at,float r,float g){
+        float v=Reference(at);
+        if(v>0 && r>=160){
+            float goal=v/3.6f/.95f;
+            return Math.Max(r,goal*goal/(9.81f*Math.Clamp(g,2.16f,2.60f)));
+        }
+        // Allow the user to retain a lower manual grip setting. Back off
+        // excessive corner entry speeds on the two slow infield approaches.
+        if(at is >=290 and <=500 or >=760 and <=1110 or >=1570 and <=1850 or >=1970 and <=2210){
+            float limit=Math.Min(1f,2.20f/g);
+            if(r<155)return r*limit;
+        }
+        return r;
     }
     static RaceSplineLayout Build(AiState state,RaceSplineLayout basis){
         var spline=(AssettoServer.Server.Ai.Splines.AiSpline)typeof(AiState).GetField("_spline",Flags)!.GetValue(state)!;
@@ -683,12 +988,10 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
         var radii=(Dictionary<int,float>)typeof(RaceSplineLayout).GetField("_startFinishBrakingRadii",Flags)!.GetValue(layout)!;
         int changes=0;
         foreach(int id in layout.Route){
-            double p=layout.DistanceFromStart(id,0,points)/layout.LengthMeters;
-            double v=Reference(p);
-            if(v<=0)continue;
+            float at=layout.DistanceFromStart(id,0,points);
             float radius=radii.GetValueOrDefault(id,points[id].Radius);
-            float plan=(float)(Math.Pow(v/3.6/.95,2)/(9.81*2.44));
-            if(radius>=160 && radius<plan){radii[id]=plan;changes++;}
+            float plan=Calibrate(at,radius,state.EntryCar.AiCorneringSpeedFactor);
+            if(float.IsFinite(plan)&&Math.Abs(plan-radius)>.001f){radii[id]=plan;changes++;}
         }
         Log.Information("[Banking] Daytona 2026 high-speed preview, {Count} points",changes);
         return layout;
@@ -710,7 +1013,8 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
             foreach(var ai in states){
                 if(originals.ContainsKey(ai))continue;
                 if(typeof(AiState).GetField("_raceLayout",Flags)!.GetValue(ai) is not RaceSplineLayout layout)continue;
-                tuned??=Build(ai,layout);
+                float grip=ai.EntryCar.AiCorneringSpeedFactor;
+                if(!plans.TryGetValue(grip,out var tuned))plans[grip]=tuned=Build(ai,layout);
                 originals[ai]=layout;
                 ai.ConfigureRace(tuned);
             }

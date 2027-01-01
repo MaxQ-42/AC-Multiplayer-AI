@@ -108,7 +108,7 @@ public partial class RaceSettings {
         bool imsa=string.Equals(trackKey,"rt_daytona-layout_imsa_2026",StringComparison.OrdinalIgnoreCase);
         int ix=this[corner?"CornerG":"BrakeMps"];
         if(ix>0)return (corner?CornerG:BrakeMps)[ix-1];
-        return corner?(imsa?"2.55":"1.75"):(imsa?"19.4":"15.4");
+        return corner?(imsa?"2.20":"1.75"):(imsa?"19.0":"15.4");
     }
     public static readonly Option[] schema={
         new Option(0,"Skill","驾驶强度",86,0,100,"%"),new Option(0,"Aggression","进攻性",60,0,100,"%"),
@@ -129,7 +129,7 @@ public partial class RaceSettings {
         new Option(3,"Laps","正赛圈数",5,1,150,"圈"),new Option(3,"Wait","发车倒计时",30,20,180,"秒"),
         new Option(3,"Grace","完赛宽限",150,30,1200,"秒"),new Option(3,"Result","成绩页停留",30,5,180,"秒"),
         new Option(3,"Order","正赛发车顺位",0,"手动指定|按上一节最佳圈"),new Option(3,"Reverse","加赛",0,"常规循环|每轮加赛 · 按最佳圈逆序"),
-        new Option(3,"Rolling","暖胎圈 · 房主",0,"关闭 · 静止发车|开启 1 圈 · 滚动发车"),
+        new Option(3,"Rolling","暖胎圈 · 房主",0,"关闭 · 静止发车|完整 1 圈 · 双列交错|短暖胎 · 最后赛段|短暖胎 · 第 2 赛段|短暖胎 · 第 3 赛段"),
         new Option(3,"Pace","暖胎圈分段速度",140,50,210,"km/h"),
         new Option(9,"RollMode","发车节奏",0,"自动|IMSA|WEC|旧版"),
         new Option(9,"RollCustom","自定义暖胎",0,0,1),
@@ -307,7 +307,7 @@ public partial class RaceSettings {
         if(re.Matches(str).Count!=1)throw new InvalidDataException("模板字段有误 "+key);
         return re.Replace(str,m=>m.Groups[1].Value+val.ToString());
     }
-    [ScriptIgnore] public int ServerLaps {get{return this["Laps"]+this["Rolling"];}}
+    [ScriptIgnore] public int ServerLaps {get{return this["Laps"]+(this["Rolling"]==1?1:0);}}
     public void Apply(string id,long owner=0,long[] owners=null,Action<string> progress=null){
         ForRoom(id);Validate();
         if(!ids.Contains(id)&&GroupStore.Find(id)==null)throw new InvalidDataException("未知比赛");
@@ -468,4 +468,3 @@ public static class ProfileSync {
         }catch{}
     }
 }
-

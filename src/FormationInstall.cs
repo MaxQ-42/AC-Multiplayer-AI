@@ -24,7 +24,7 @@ internal static class FormationInstall {
         if(File.Exists(DataFile("state")))Write(DataFile("state"),new byte[0]);
         bool attack=r["Attack"]!=0&&r.aiCount>0&&!r.Course.Special;
         bool banking=RollPlan.Banking(r);
-        if(r["Rolling"]==0&&!attack&&!banking)return;
+        if(r["Rolling"]==0&&(r.aiCount==0||r.Course.Special))return;
         var track=r.Course;
         if(r["Rolling"]!=0&&(track.Special||track.Folder=="trento-bondone"||track.Meters<250||track.Meters>300000))
             throw new InvalidDataException("滚动发车需要有有效长度的封闭环赛布局，请切换为静止发车。");
@@ -41,7 +41,17 @@ internal static class FormationInstall {
             Write(Path.Combine(location,"NJFormation.dll"),bytes);
         }
         var plan=RollPlan.Get(r);
-        string cfg=string.Join("|",new object[]{track.Folder,plan.Cruise,track.Meters,r["Rolling"],attack?1:0,
+        string start=r["Rolling"].ToString();
+        if(r["Rolling"]>=2){
+            var split=TrackGrid.StartSector(track,r["Rolling"]);
+            double frac=split.Millionths*.000001;
+            double remaining=(1-frac)*track.Meters;
+            double spacing=remaining>Math.Min(1250,track.Meters*.26)||RollPlan.Daytona(r)&&frac<.729?12:7;
+            if((frac-.16)*track.Meters<spacing*(r.aiCount+r.humanCount-1)||remaining<Math.Max(200,Math.Min(plan.Signal,track.Meters*.055)+75))
+                throw new InvalidDataException(split.Description+"。发车位离起点线太近，请换一个赛段或完整暖胎圈。");
+            start=split.ToString();
+        }
+        string cfg=string.Join("|",new object[]{track.Folder,plan.Cruise,track.Meters,start,attack?1:0,
             plan.Mode,plan.Entry,plan.Pack,plan.Line,plan.Signal,banking?1:0,RollPlan.Daytona(r)?"layout_imsa_2026":"other"});
         Write(Path.Combine(root,"formation-662.txt"),Encoding.UTF8.GetBytes(cfg));
         yml=yml.Replace("EnablePlugins: [","EnablePlugins: [NJFormation, ");

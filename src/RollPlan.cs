@@ -17,6 +17,7 @@ internal sealed class RollPlan {
     }
     internal static int[] Defaults(RaceSettings r,int mode){
         if(mode==3)return new[]{110,Math.Min(160,r["Pace"]),80,165,0};
+        if(r["Rolling"]>=2)return new[]{110,150,60,175,130};
         return mode==1?new[]{140,185,110,190,180}:new[]{125,165,95,165,125};
     }
     internal static RollPlan Get(RaceSettings r){
@@ -46,9 +47,9 @@ partial class Dashboard {
     void UpdateRollCaption(){
         if(rollValue==null||settings==null)return;
         var p=RollPlan.Get(settings);
-        rollTitle.Text="暖胎圈分段速度   ·   "+p.Name+(settings["RollCustom"]==1?" 自定义":"");
+        rollTitle.Text=(settings["Rolling"]>=2?"短暖胎 · 双列交错   ·   ":"暖胎圈分段速度   ·   ")+p.Name+(settings["RollCustom"]==1?" 自定义":"");
         rollValue.Text=p.Short;
-        rollValue.ForeColor=settings["Rolling"]==1?Theme.Text:Theme.Dim;
+        rollValue.ForeColor=settings["Rolling"]!=0?Theme.Text:Theme.Dim;
     }
     internal sealed class RollSetup:Form {
         readonly RaceSettings r;
@@ -64,7 +65,20 @@ partial class Dashboard {
             AutoScaleMode=AutoScaleMode.None;DoubleBuffered=true;
             Theme.Add(this,new Panel{BackColor=Theme.Accent},24,21,4,24);
             Theme.LabelAt(this,"暖胎圈分段设置",37,12,270,40,15,true,Theme.Text);
-            Theme.LabelAt(this,"房主控制   /   重新开房生效",410,15,290,32,9.6f,false,Theme.Dim).TextAlign=ContentAlignment.MiddleRight;
+            var origin=Theme.LabelAt(this,"房主控制   /   重新开房生效",310,15,390,32,9.6f,false,Theme.Dim);
+            origin.TextAlign=ContentAlignment.MiddleRight;
+            if(r["Rolling"]>=2){
+                origin.Text="正在读取当前赛道计时门…";
+                Shown+=async (sender,args)=>{
+                    var course=r.Course;int option=r["Rolling"];
+                    try{
+                        var gate=await System.Threading.Tasks.Task.Run(()=>TrackGrid.StartSector(course,option));
+                        if(!IsDisposed)origin.Text=gate.Description;
+                    }catch(Exception ex){
+                        if(!IsDisposed){origin.ForeColor=Theme.Accent;origin.Text="无法从这里发车 · "+ex.Message;}
+                    }
+                };
+            }
             mode=Theme.Drop(this,new[]{"自动选择  ·  "+(RollPlan.ModeOf(r,0)==1?"IMSA":"WEC"),"IMSA  ·  戴通纳 LMP2","WEC  ·  LMGT3","旧版  ·  过线放行"},24,64,267);
             hint=Theme.LabelAt(this,"",304,60,396,39,9.4f,false,Theme.Dim);
             var panel=Theme.PanelAt(this,24,110,676,265);
@@ -117,13 +131,13 @@ partial class Dashboard {
         int V(int index){return (int)inputs[index].Value;}
         void RefreshPlan(){
             int m=RollPlan.ModeOf(r,mode.SelectedIndex);
-            hint.Text=m==1?"领车进入发车区提速，随后亮绿灯。":m==2?"领车维持编队速度，亮绿灯后才加速。":"沿用单段巡航，起点线放行。";
+            hint.Text=r["Rolling"]>=2?"短暖胎从所选计时门起步，末段双列交错，绿旗后提速。":m==1?"领车进入发车区提速，随后亮绿灯。":m==2?"领车维持编队速度，亮绿灯后才加速。":"沿用单段巡航，起点线放行。";
             int meters=m==3?0:Math.Min(V(4),(int)(r.Course.Meters*.055));
             summary.Text=m==3?"巡航 "+V(1)+" km/h   →   编队 "+Math.Min(80,V(1))+" km/h   →   过线放行":
                 (custom?"自定义":"推荐")+"    "+V(0)+"  →  "+V(1)+"  →  "+V(2)+"  →  "+V(3)+" km/h       "+(meters>0?"距起点线 "+meters+" 米亮绿灯":"过线放行");
             flags.Text=(RollPlan.Daytona(r)&&m!=3?"戴通纳内场和减速弯会自动收速。":"速度为目标值，AI 仍按弯道与车距减速。")+
                 "绿旗后保持顺位，过线再超车。\n"+(r["Rolling"]==0?"当前为静止发车。请在比赛流程左侧开启暖胎圈。":
-                m==3||meters==0?"过线后解除速度限制。":"发车区随短赛道缩短。暖胎圈额外 1 圈，房主按 Ctrl + Shift + F8 可提前放行。");
+                r["Rolling"]>=2?"同列 14 米，左右错开 7 米。短暖胎不加圈，定位失败改为静止发车。":m==3||meters==0?"过线后解除速度限制。":"发车区随短赛道缩短。暖胎圈额外 1 圈，房主按 Ctrl + Shift + F8 可提前放行。");
         }
         internal void Apply(RaceSettings dest){
             dest["RollMode"]=mode.SelectedIndex;dest["RollCustom"]=custom?1:0;

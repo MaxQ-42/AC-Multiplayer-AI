@@ -29,7 +29,8 @@ internal static class TrackGrid {
         r.BaseStream.Position+=n;
     }
     static string Str(BinaryReader r){return Encoding.UTF8.GetString(r.ReadBytes(Count(r,1024*256)));}
-    static void Node(BinaryReader r,int depth,List<Slot> slots,string name){
+    static void Node(BinaryReader r,int depth,List<Slot> slots,string name,Dictionary<string,double[]> gates,double[] parent){
+        double[] transform=parent;
         if(depth>256)throw new InvalidDataException("模型层级过深");
         int type=r.ReadInt32();
         string label=Str(r);
@@ -38,7 +39,12 @@ internal static class TrackGrid {
         bool active=r.ReadBoolean();
         if(type==1){
             int index;
-            if((label.StartsWith("AC_START_",StringComparison.OrdinalIgnoreCase)||label.StartsWith("AC_PIT_",StringComparison.OrdinalIgnoreCase))
+            if(gates!=null){
+                var matrix=new double[16];for(int k=0;k<16;k++)matrix[k]=r.ReadSingle();
+                transform=Transform(matrix,parent);
+                if(Regex.IsMatch(label,@"^AC_TIME_\d+_[LR]$",RegexOptions.IgnoreCase)&&
+                    transform.All(v=>!double.IsInfinity(v)&&!double.IsNaN(v)))gates[label]=transform;
+            }else if((label.StartsWith("AC_START_",StringComparison.OrdinalIgnoreCase)||label.StartsWith("AC_PIT_",StringComparison.OrdinalIgnoreCase))
                 &&int.TryParse(label.Substring(label.LastIndexOf('_')+1),out index)&&index>=0&&index<254){
                 bool valid=true;double fwd=0;
                 for(int i=0;i<16;i++){
@@ -54,9 +60,9 @@ internal static class TrackGrid {
             Skip(r,(long)Count(r)*(type==3?76:44));
             Skip(r,(long)Count(r)*2+(type==3?16:33));
         }else throw new InvalidDataException("未知 KN5 节点");
-        for(int i=0;i<children;i++)Node(r,depth+1,slots,name);
+        for(int i=0;i<children;i++)Node(r,depth+1,slots,name,gates,transform);
     }
-    static List<Slot> Read(string file,string name,bool compact){
+    static List<Slot> Read(string file,string name,bool compact,Dictionary<string,double[]> gates=null){
         using(var r=new BinaryReader(File.OpenRead(file))){
             if(Encoding.ASCII.GetString(r.ReadBytes(6))!="sc6969")throw new InvalidDataException("模型头无效");
             if(r.ReadInt32()>5)Skip(r,4);
@@ -67,7 +73,83 @@ internal static class TrackGrid {
                 for(int j=Count(r);j>0;j--){Str(r);Skip(r,40);}
                 for(int j=Count(r);j>0;j--){Str(r);Skip(r,4);Str(r);}
             }
-            var result=new List<Slot>();Node(r,0,result,name);return result;
+            var result=new List<Slot>();Node(r,0,result,name,gates,null);return result;
+        }
+    }
+    // KN5 AC_TIME_n_L/R are the timing planes for the selected layout.
+    // Intersect them with the actual fast lane instead of dividing a lap
+    // into equal distances. Never use name matches in compressed textures.
+    static double[] Transform(double[] a,double[] b){
+        if(b==null)return a;
+        double[] c=new double[16];
+        for(int i=0;i<4;i++)for(int j=0;j<4;j++)for(int k=0;k<4;k++)c[4*i+j]+=a[4*i+k]*b[4*k+j];
+        return c;
+    }
+    internal sealed class Split {
+        public int Number,Count,Millionths;
+        public double Meters;
+        public string Description {get{return "第 "+Number+" / "+Count+" 赛段 · 距起点约 "+Math.Round(Meters)+" 米";}}
+        public override string ToString(){return "2:"+Number+":"+Millionths;}
+    }
+    static double Cross(double x,double z,double u,double v){return x*v-z*u;}
+    static double Intersect(double[] left,double[] right,double[] x,double[] y,double[] z,double[] d){
+        double u=right[12]-left[12],v=right[14]-left[14],best=double.MaxValue,found=-1;
+        for(int k=1;k<x.Length;k++){
+            double ax=x[k]-x[k-1],az=z[k]-z[k-1],det=Cross(ax,az,u,v);
+            if(Math.Abs(det)<.000001)continue;
+            double px=left[12]-x[k-1],pz=left[14]-z[k-1];
+            double t=Cross(px,pz,u,v)/det,w=Cross(px,pz,ax,az)/det;
+            if(t<0||t>1||w<0||w>1)continue;
+            double err=Math.Abs(y[k-1]+(y[k]-y[k-1])*t-left[13]-(right[13]-left[13])*w);
+            if(err>15||err>=best)continue;
+            best=err;found=d[k-1]+t*(d[k]-d[k-1]);
+        }
+        return found;
+    }
+    internal static Split StartSector(TrackData track,int option){
+        string root=Path.Combine(Visibility.GameDir(),"content","tracks",track.Folder);
+        var gates=new Dictionary<string,double[]>(StringComparer.OrdinalIgnoreCase);
+        foreach(string f in Files(root,track.Layout)){
+            string path=Path.Combine(root,f);
+            if(!File.Exists(path))continue;
+            var model=new Dictionary<string,double[]>(StringComparer.OrdinalIgnoreCase);
+            try{Read(path,f,false,model);}
+            catch(EndOfStreamException){
+                model.Clear();try{Read(path,f,true,model);}catch(IOException){continue;}catch(InvalidDataException){continue;}
+            }
+            catch(IOException){continue;}
+            catch(InvalidDataException){
+                model.Clear();try{Read(path,f,true,model);}catch(IOException){continue;}catch(InvalidDataException){continue;}
+            }
+            foreach(var g in model)gates[g.Key]=g.Value;
+        }
+        var splits=new List<double>();
+        using(var r=new BinaryReader(File.OpenRead(Path.Combine(root,track.Layout,@"ai\fast_lane.ai")))){
+            int version=r.ReadInt32(),n=Count(r,2000000);
+            if(n<20||(version!=7&&version!= -1))throw new InvalidDataException("赛道缺少有效 AI 路线，无法从计时门起步。");
+            if(version==7)Skip(r,8);
+            double[] x=new double[n+1],y=new double[n+1],z=new double[n+1],d=new double[n+1];
+            for(int k=0;k<=n;k++){
+                if(k<n){x[k]=r.ReadSingle();y[k]=r.ReadSingle();z[k]=r.ReadSingle();Skip(r,8);}
+                else{x[k]=x[0];y[k]=y[0];z[k]=z[0];}
+                if(k>0){
+                    double a=x[k]-x[k-1],b=y[k]-y[k-1],c=z[k]-z[k-1];
+                    d[k]=d[k-1]+Math.Sqrt(a*a+b*b+c*c);
+                }
+            }
+            for(int k=1;k<=64;k++){
+                string prefix="AC_TIME_"+k+"_";double[] left,right;
+                if(!gates.TryGetValue(prefix+"L",out left)&&!gates.ContainsKey(prefix+"R"))break;
+                if(left==null||!gates.TryGetValue(prefix+"R",out right))throw new InvalidDataException("赛段计时门不完整，请选择完整暖胎圈。");
+                double pos=Intersect(left,right,x,y,z,d);
+                if(!(pos>0&&pos<d[n]))throw new InvalidDataException("计时门与当前布局不相交，请选择完整暖胎圈。");
+                splits.Add(pos);
+            }
+            splits.Sort();
+            int number=option==2?splits.Count+1:option-1;
+            if(number<2||number>splits.Count+1)throw new InvalidDataException(track.FullName+" 识别到 "+(splits.Count+1)+" 个赛段，请选择已有赛段或完整暖胎圈。");
+            double at=splits[number-2];
+            return new Split{Number=number,Count=splits.Count+1,Meters=at,Millionths=(int)Math.Round(at*1000000/d[n])};
         }
     }
     internal static string Ini(string layout){return layout==""?"models.ini":"models_"+layout+".ini";}
