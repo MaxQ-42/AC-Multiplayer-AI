@@ -273,10 +273,12 @@ partial class Dashboard {
             if(skipBotEvents||Id=="silverstone"||ids==null||ids.Length==0)return;
             string cur=botPlan!=null?botPlan.Models[settings.humanCount+botIndex]:ids[0];
             using(var dlg=new CarPickerDialog(ids,cur,"为 AI "+(botIndex+1).ToString("00")+" 选择车型")){
-                if(dlg.ShowDialog(this)!=DialogResult.OK||string.IsNullOrEmpty(dlg.Selected))return;
-                settings.aiModels[botIndex]=dlg.Selected;
-                settings.aiSkins[botIndex]=null;BotChanged();
+                if(dlg.ShowDialog(this)==DialogResult.OK&&!string.IsNullOrEmpty(dlg.Selected)){
+                    settings.aiModels[botIndex]=dlg.Selected;
+                    settings.aiSkins[botIndex]=null;BotChanged();
+                }
             }
+            ModCatalog.ClearVisualCache();
         };
         botPhoto.Click+=(o,e)=>pickBotCar();
         L(detail,"AI 车型",14,170,110,28,9.5f,true,Theme.Dim);

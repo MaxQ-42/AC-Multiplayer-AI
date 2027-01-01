@@ -7,6 +7,8 @@ using System.Drawing.Drawing2D;
 using System.Diagnostics;
 using System.Globalization;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Threading.Tasks;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -34,15 +36,169 @@ public static class ModCatalog {
         public bool BuiltIn;
     }
 
+    public static void ClearVisualCache(){
+        lock(sync){
+            foreach(var b in badgeCache.Values)if(b!=null)try{b.Dispose();}catch{}
+            badgeCache.Clear();
+        }
+    }
+
     public static void Refresh(){
         lock(sync){
             scannedCars=null;scannedTracks=null;
             skinCache.Clear();skinLabelCache.Clear();profileCache.Clear();hashCache.Clear();
             foreach(var b in badgeCache.Values)if(b!=null)try{b.Dispose();}catch{}
             badgeCache.Clear();
+            try{
+                string cd=CacheDir();
+                if(File.Exists(Path.Combine(cd,"cars-v66.bin")))File.Delete(Path.Combine(cd,"cars-v66.bin"));
+                if(File.Exists(Path.Combine(cd,"tracks-v66.bin")))File.Delete(Path.Combine(cd,"tracks-v66.bin"));
+            }catch{}
         }
         TrackData.Reload();
         Garage.Reload();
+    }
+
+    static string CacheDir(){return Path.Combine(AppFiles.Root,"cache");}
+    static ulong ComputeDirFingerprint(string root){
+        if(string.IsNullOrEmpty(root)||!Directory.Exists(root))return 0;
+        ulong h=14695981039346656037UL;
+        try{
+            var di=new DirectoryInfo(root);
+            h^=(ulong)di.LastWriteTimeUtc.Ticks;h*=1099511628211UL;
+            var list=new List<Tuple<string,long>>(700);
+            foreach(var sub in di.EnumerateDirectories())list.Add(Tuple.Create(sub.Name,sub.LastWriteTimeUtc.Ticks));
+            list.Sort((a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a.Item1,b.Item1));
+            h^=(ulong)list.Count;h*=1099511628211UL;
+            foreach(var item in list){
+                string nm=item.Item1;
+                for(int i=0;i<nm.Length;i++){h^=char.ToLowerInvariant(nm[i]);h*=1099511628211UL;}
+                h^=(ulong)item.Item2;h*=1099511628211UL;
+            }
+        }catch{return 0;}
+        return h==0?1UL:h;
+    }
+    static void WriteStrArray(BinaryWriter w,string[] arr){
+        int n=arr==null?0:arr.Length;w.Write(n);
+        for(int i=0;i<n;i++)w.Write(arr[i]??"");
+    }
+    static string[] ReadStrArray(BinaryReader r){
+        int n=r.ReadInt32();if(n<=0||n>256)return new string[0];
+        var arr=new string[n];for(int i=0;i<n;i++)arr[i]=r.ReadString();
+        return arr;
+    }
+    static Dictionary<string,CarMeta> TryReadCarsCache(string ac,ulong fp){
+        if(fp==0)return null;
+        try{
+            string path=Path.Combine(CacheDir(),"cars-v66.bin");
+            if(!File.Exists(path))return null;
+            using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var r=new BinaryReader(fs,Encoding.UTF8)){
+                if(r.ReadString()!="ACMC66C"||r.ReadInt32()!=1)return null;
+                if(!string.Equals(r.ReadString(),ac,StringComparison.OrdinalIgnoreCase))return null;
+                if(r.ReadUInt64()!=fp)return null;
+                int count=r.ReadInt32();
+                if(count<0||count>20000)return null;
+                var map=new Dictionary<string,CarMeta>(count,StringComparer.OrdinalIgnoreCase);
+                for(int i=0;i<count;i++){
+                    var cm=new CarMeta{
+                        Id=r.ReadString(),Name=r.ReadString(),Brand=r.ReadString(),Country=r.ReadString(),CountryCN=r.ReadString(),
+                        Author=r.ReadString(),Group=r.ReadString(),Series=r.ReadString(),Shift=r.ReadString(),Class=r.ReadString(),
+                        Power=r.ReadString(),Weight=r.ReadString(),PwRatio=r.ReadString(),Torque=r.ReadString(),BadgePath=r.ReadString(),
+                        TopSpeed=r.ReadInt32(),Year=r.ReadInt32(),BuiltIn=r.ReadBoolean(),Tags=ReadStrArray(r)
+                    };
+                    if(!string.IsNullOrEmpty(cm.Id))map[cm.Id]=cm;
+                }
+                return map;
+            }
+        }catch{return null;}
+    }
+    static void WriteCarsCache(string ac,ulong fp,Dictionary<string,CarMeta> map){
+        if(fp==0||string.IsNullOrEmpty(ac)||!Directory.Exists(AppFiles.Root))return;
+        try{
+            string dir=CacheDir();Directory.CreateDirectory(dir);
+            string dst=Path.Combine(dir,"cars-v66.bin");
+            string tmp=dst+"."+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp";
+            using(var fs=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None))
+            using(var w=new BinaryWriter(fs,Encoding.UTF8)){
+                w.Write("ACMC66C");w.Write(1);w.Write(ac);w.Write(fp);w.Write(map.Count);
+                foreach(var cm in map.Values){
+                    w.Write(cm.Id??"");w.Write(cm.Name??"");w.Write(cm.Brand??"");w.Write(cm.Country??"");w.Write(cm.CountryCN??"");
+                    w.Write(cm.Author??"");w.Write(cm.Group??"");w.Write(cm.Series??"");w.Write(cm.Shift??"");w.Write(cm.Class??"");
+                    w.Write(cm.Power??"");w.Write(cm.Weight??"");w.Write(cm.PwRatio??"");w.Write(cm.Torque??"");w.Write(cm.BadgePath??"");
+                    w.Write(cm.TopSpeed);w.Write(cm.Year);w.Write(cm.BuiltIn);WriteStrArray(w,cm.Tags);
+                }
+            }
+            if(File.Exists(dst))File.Replace(tmp,dst,null);else File.Move(tmp,dst);
+        }catch{}
+    }
+    static List<TrackData> TryReadTracksCache(string ac,ulong fp,List<TrackData> builtIn){
+        if(fp==0)return null;
+        try{
+            string path=Path.Combine(CacheDir(),"tracks-v66.bin");
+            if(!File.Exists(path))return null;
+            using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var r=new BinaryReader(fs,Encoding.UTF8)){
+                if(r.ReadString()!="ACMC66T"||r.ReadInt32()!=1)return null;
+                if(!string.Equals(r.ReadString(),ac,StringComparison.OrdinalIgnoreCase))return null;
+                if(r.ReadUInt64()!=fp)return null;
+                int enCount=r.ReadInt32();
+                if(enCount<0||enCount>5000)return null;
+                var btMap=new Dictionary<string,TrackData>(builtIn.Count,StringComparer.OrdinalIgnoreCase);
+                foreach(var bt in builtIn)btMap[bt.Key]=bt;
+                for(int i=0;i<enCount;i++){
+                    string key=r.ReadString();
+                    string country=r.ReadString(),cn=r.ReadString(),city=r.ReadString(),author=r.ReadString(),cat=r.ReadString();
+                    int year=r.ReadInt32();var tags=ReadStrArray(r);
+                    TrackData bt;
+                    if(btMap.TryGetValue(key,out bt)){
+                        bt.Country=country;bt.CountryCN=cn;bt.City=city;bt.Author=author;
+                        bt.Category=cat;bt.Year=year;bt.Tags=tags;bt.TagsText=string.Join(" ",tags);
+                    }
+                }
+                int modCount=r.ReadInt32();
+                if(modCount<0||modCount>20000)return null;
+                var result=new List<TrackData>(builtIn.Count+modCount);
+                result.AddRange(builtIn);
+                var seen=new HashSet<string>(builtIn.Select(t=>t.Key),StringComparer.OrdinalIgnoreCase);
+                for(int i=0;i<modCount;i++){
+                    var td=new TrackData{
+                        Folder=r.ReadString(),Layout=r.ReadString(),Name=r.ReadString(),Variant=r.ReadString(),
+                        Boxes=r.ReadInt32(),Meters=r.ReadInt32(),Kind=r.ReadString(),LocalMod=true,
+                        Country=r.ReadString(),CountryCN=r.ReadString(),City=r.ReadString(),Author=r.ReadString(),
+                        Category=r.ReadString(),Year=r.ReadInt32(),Tags=ReadStrArray(r)
+                    };
+                    td.TagsText=string.Join(" ",td.Tags);
+                    if(seen.Add(td.Key))result.Add(td);
+                }
+                return result;
+            }
+        }catch{return null;}
+    }
+    static void WriteTracksCache(string ac,ulong fp,List<TrackData> builtIn,List<TrackData> mods){
+        if(fp==0||string.IsNullOrEmpty(ac)||!Directory.Exists(AppFiles.Root))return;
+        try{
+            string dir=CacheDir();Directory.CreateDirectory(dir);
+            string dst=Path.Combine(dir,"tracks-v66.bin");
+            string tmp=dst+"."+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp";
+            using(var fs=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None))
+            using(var w=new BinaryWriter(fs,Encoding.UTF8)){
+                w.Write("ACMC66T");w.Write(1);w.Write(ac);w.Write(fp);
+                w.Write(builtIn.Count);
+                foreach(var bt in builtIn){
+                    w.Write(bt.Key??"");w.Write(bt.Country??"");w.Write(bt.CountryCN??"");w.Write(bt.City??"");
+                    w.Write(bt.Author??"");w.Write(bt.Category??"");w.Write(bt.Year);WriteStrArray(w,bt.Tags);
+                }
+                w.Write(mods.Count);
+                foreach(var td in mods){
+                    w.Write(td.Folder??"");w.Write(td.Layout??"");w.Write(td.Name??"");w.Write(td.Variant??"");
+                    w.Write(td.Boxes);w.Write(td.Meters);w.Write(td.Kind??"mod");
+                    w.Write(td.Country??"");w.Write(td.CountryCN??"");w.Write(td.City??"");w.Write(td.Author??"");
+                    w.Write(td.Category??"");w.Write(td.Year);WriteStrArray(w,td.Tags);
+                }
+            }
+            if(File.Exists(dst))File.Replace(tmp,dst,null);else File.Move(tmp,dst);
+        }catch{}
     }
 
     static readonly Dictionary<string,string> countryAlias=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
@@ -180,7 +336,7 @@ public static class ModCatalog {
             }
         }catch{if(thumb!=null){thumb.Dispose();thumb=null;}}
         lock(sync){
-            if(badgeCache.Count>220){
+            if(badgeCache.Count>120){
                 foreach(var b in badgeCache.Values)if(b!=null)try{b.Dispose();}catch{}
                 badgeCache.Clear();
             }
@@ -194,7 +350,7 @@ public static class ModCatalog {
         raw=raw.TrimStart('\uFEFF');
         // AC mod ui_car.json / ui_track.json files often contain raw control chars or trailing commas.
         var sb=new StringBuilder(raw.Length);
-        bool inStr=false,esc=false;
+        bool inStr=false,esc=false,maybeTrailingComma=false;
         for(int i=0;i<raw.Length;i++){
             char c=raw[i];
             if(inStr){
@@ -208,19 +364,40 @@ public static class ModCatalog {
                 else sb.Append(c);
             }else{
                 if(c=='"')inStr=true;
+                else if(c==',')maybeTrailingComma=true;
                 sb.Append(c);
             }
         }
-        string cleaned=Regex.Replace(sb.ToString(),@",(\s*[\}\]])","$1");
-        return cleaned;
+        string s=sb.ToString();
+        return maybeTrailingComma&&(s.IndexOf(",}",StringComparison.Ordinal)>=0||s.IndexOf(",]",StringComparison.Ordinal)>=0||s.IndexOf(",\r",StringComparison.Ordinal)>=0||s.IndexOf(",\n",StringComparison.Ordinal)>=0||s.IndexOf(", ",StringComparison.Ordinal)>=0)
+            ?Regex.Replace(s,@",(\s*[\}\]])","$1"):s;
     }
 
-    static Dictionary<string,object> ParseJson(string path){
+    static Dictionary<string,object> ParseJson(string path,JavaScriptSerializer ser=null){
         try{
             if(!File.Exists(path)||new FileInfo(path).Length>4*1024*1024)return null;
             string raw=File.ReadAllText(path,Encoding.UTF8);
-            return json.Deserialize<Dictionary<string,object>>(CleanJson(raw));
+            return (ser??json).Deserialize<Dictionary<string,object>>(CleanJson(raw));
         }catch{return null;}
+    }
+
+    static bool FastExtractJsonStr(string text,string field,out string val){
+        val="";
+        string needle="\""+field+"\"";
+        int idx=text.IndexOf(needle,StringComparison.OrdinalIgnoreCase);
+        if(idx<0)return false;
+        int col=text.IndexOf(':',idx+needle.Length);
+        if(col<0)return false;
+        int q1=text.IndexOf('"',col+1);
+        if(q1<0)return false;
+        int q2=q1+1;
+        while(q2<text.Length){
+            char c=text[q2];
+            if(c=='\\')return false; // fallback to full JSON parser on escaped strings
+            if(c=='"'){val=text.Substring(q1+1,q2-q1-1).Trim();return true;}
+            q2++;
+        }
+        return false;
     }
 
     static string Str(Dictionary<string,object> d,string k){
@@ -282,47 +459,59 @@ public static class ModCatalog {
     public static Dictionary<string,CarMeta> AllCars(){
         lock(sync){
             if(scannedCars!=null)return scannedCars;
-            var map=new Dictionary<string,CarMeta>(StringComparer.OrdinalIgnoreCase);
             string ac=Visibility.GameDir();
             string carsRoot=string.IsNullOrEmpty(ac)?null:Path.Combine(ac,"content","cars");
+            ulong fp=ComputeDirFingerprint(carsRoot);
+            var cached=TryReadCarsCache(ac,fp);
+            if(cached!=null){scannedCars=cached;return cached;}
+            var bag=new ConcurrentBag<CarMeta>();
             if(!string.IsNullOrEmpty(carsRoot)&&Directory.Exists(carsRoot)){
-                foreach(string dir in Directory.GetDirectories(carsRoot)){
-                    string id=Path.GetFileName(dir);
-                    if(!ValidFolderId(id))continue;
-                    bool hasData=File.Exists(Path.Combine(dir,"data.acd"))||File.Exists(Path.Combine(dir,"data","car.ini"));
-                    if(!hasData)continue;
-                    string skinsDir=Path.Combine(dir,"skins");
-                    if(!Directory.Exists(skinsDir))continue;
-                    bool hasSkin=false;
-                    try{hasSkin=Directory.EnumerateDirectories(skinsDir).Any();}catch{}
-                    if(!hasSkin)continue;
-                    string uiPath=Path.Combine(dir,"ui","ui_car.json");
-                    var ui=ParseJson(uiPath);
-                    string name=Str(ui,"name");
-                    if(string.IsNullOrEmpty(name))name=id.Replace('_',' ');
-                    if(IsHelperCar(id,name))continue;
-                    string brand=NormalizeBrand(Str(ui,"brand"),name);
-                    string cls=Str(ui,"class");
-                    var tags=StrArray(ui,"tags");
-                    string country=InferCarCountry(Str(ui,"country"),brand,tags);
-                    int year=ExtractYear(ui,name,tags,id);
-                    string author=Str(ui,"author");
-                    var specs=ui!=null&&ui.ContainsKey("specs")?ui["specs"] as Dictionary<string,object>:null;
-                    int top=(int)Math.Round(FirstNumber(Str(specs,"topspeed"),260));
-                    if(top<80||top>520)top=260;
-                    string badge=Path.Combine(dir,"ui","badge.png");
-                    map[id]=new CarMeta{
-                        Id=id,Name=name,Brand=brand,Country=country,CountryCN=CountryDisplay(country),
-                        Year=year,Author=author,Class=cls,Tags=tags,
-                        Series=DetectSeries(id,name,brand,cls,tags),
-                        Shift=DetectShift(tags,cls),Group=DetectGroup(cls,tags),
-                        Power=Str(specs,"bhp"),Weight=Str(specs,"weight"),
-                        PwRatio=Str(specs,"pwratio"),Torque=Str(specs,"torque"),
-                        BadgePath=File.Exists(badge)?badge:"",
-                        TopSpeed=top,BuiltIn=false
-                    };
-                }
+                string[] dirs=Directory.GetDirectories(carsRoot);
+                Parallel.ForEach(dirs,
+                    ()=>new JavaScriptSerializer{MaxJsonLength=4*1024*1024},
+                    (dir,state,ser)=>{
+                        string id=Path.GetFileName(dir);
+                        if(!ValidFolderId(id))return ser;
+                        bool hasData=File.Exists(Path.Combine(dir,"data.acd"))||File.Exists(Path.Combine(dir,"data","car.ini"));
+                        if(!hasData)return ser;
+                        string skinsDir=Path.Combine(dir,"skins");
+                        if(!Directory.Exists(skinsDir))return ser;
+                        bool hasSkin=false;
+                        try{hasSkin=Directory.EnumerateDirectories(skinsDir).Any();}catch{}
+                        if(!hasSkin)return ser;
+                        string uiPath=Path.Combine(dir,"ui","ui_car.json");
+                        var ui=ParseJson(uiPath,ser);
+                        string name=Str(ui,"name");
+                        if(string.IsNullOrEmpty(name))name=id.Replace('_',' ');
+                        if(IsHelperCar(id,name))return ser;
+                        string brand=NormalizeBrand(Str(ui,"brand"),name);
+                        string cls=Str(ui,"class");
+                        var tags=StrArray(ui,"tags");
+                        string country=InferCarCountry(Str(ui,"country"),brand,tags);
+                        int year=ExtractYear(ui,name,tags,id);
+                        string author=Str(ui,"author");
+                        var specs=ui!=null&&ui.ContainsKey("specs")?ui["specs"] as Dictionary<string,object>:null;
+                        int top=(int)Math.Round(FirstNumber(Str(specs,"topspeed"),260));
+                        if(top<80||top>520)top=260;
+                        string badge=Path.Combine(dir,"ui","badge.png");
+                        bag.Add(new CarMeta{
+                            Id=id,Name=name,Brand=brand,Country=country,CountryCN=CountryDisplay(country),
+                            Year=year,Author=author,Class=cls,Tags=tags,
+                            Series=DetectSeries(id,name,brand,cls,tags),
+                            Shift=DetectShift(tags,cls),Group=DetectGroup(cls,tags),
+                            Power=Str(specs,"bhp"),Weight=Str(specs,"weight"),
+                            PwRatio=Str(specs,"pwratio"),Torque=Str(specs,"torque"),
+                            BadgePath=File.Exists(badge)?badge:"",
+                            TopSpeed=top,BuiltIn=false
+                        });
+                        return ser;
+                    },
+                    ser=>{}
+                );
             }
+            var map=new Dictionary<string,CarMeta>(bag.Count,StringComparer.OrdinalIgnoreCase);
+            foreach(var cm in bag)map[cm.Id]=cm;
+            WriteCarsCache(ac,fp,map);
             scannedCars=map;
             return map;
         }
@@ -343,9 +532,22 @@ public static class ModCatalog {
                         if(string.IsNullOrEmpty(skin)||skin.Length>100||skin.Contains("..")||skin.Contains("|")||skin.Contains(",")||skin.IndexOfAny(new[]{'\r','\n'})>=0)continue;
                         list.Add(skin);
                         string label=skin.Replace('_',' ');
-                        var ui=ParseJson(Path.Combine(sdir,"ui_skin.json"));
-                        if(ui!=null){
-                            string sname=Str(ui,"skinname"),num=Str(ui,"number");
+                        string uiFile=Path.Combine(sdir,"ui_skin.json");
+                        if(File.Exists(uiFile)){
+                            string sname="",num="";
+                            bool fastOk=false;
+                            try{
+                                string raw=File.ReadAllText(uiFile,Encoding.UTF8);
+                                if(raw.Length<8192&&raw.IndexOf("\\u",StringComparison.Ordinal)<0){
+                                    bool a=FastExtractJsonStr(raw,"skinname",out sname);
+                                    bool b=FastExtractJsonStr(raw,"number",out num);
+                                    fastOk=a||b;
+                                }
+                            }catch{}
+                            if(!fastOk){
+                                var ui=ParseJson(uiFile);
+                                if(ui!=null){sname=Str(ui,"skinname");num=Str(ui,"number");}
+                            }
                             if(!string.IsNullOrEmpty(sname))label=(!string.IsNullOrEmpty(num)&&!sname.Contains(num)?"#"+num+"  ":"")+sname;
                         }
                         labels[skin]=label;
@@ -376,49 +578,72 @@ public static class ModCatalog {
     public static List<TrackData> ScanLocalTracks(List<TrackData> builtIn){
         lock(sync){
             if(scannedTracks!=null)return scannedTracks;
-            var result=new List<TrackData>(builtIn);
-            var seen=new HashSet<string>(builtIn.Select(t=>t.Key),StringComparer.OrdinalIgnoreCase);
             string ac=Visibility.GameDir();
-            // Enrich built-in tracks with real ui_track.json metadata (country, city, year, tags, category)
-            if(!string.IsNullOrEmpty(ac)){
-                foreach(var bt in result){
-                    string uiPath=bt.Layout.Length==0
-                        ?Path.Combine(ac,"content","tracks",bt.Folder,"ui","ui_track.json")
-                        :Path.Combine(ac,"content","tracks",bt.Folder,"ui",bt.Layout,"ui_track.json");
-                    EnrichTrackMeta(bt,ParseJson(uiPath));
-                }
-            }
             string root=string.IsNullOrEmpty(ac)?null:Path.Combine(ac,"content","tracks");
-            if(!string.IsNullOrEmpty(root)&&Directory.Exists(root)){
-                foreach(string dir in Directory.GetDirectories(root).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase)){
-                    string folder=Path.GetFileName(dir);
-                    if(!ValidFolderId(folder))continue;
-                    string uiRoot=Path.Combine(dir,"ui");
-                    if(!Directory.Exists(uiRoot))continue;
-                    string singleJson=Path.Combine(uiRoot,"ui_track.json");
-                    if(File.Exists(singleJson)){
-                        TryAddTrack(result,seen,dir,folder,"",singleJson);
-                    }else{
-                        foreach(string sub in Directory.GetDirectories(uiRoot).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase)){
-                            string layout=Path.GetFileName(sub);
-                            if(!ValidFolderId(layout))continue;
-                            string lj=Path.Combine(sub,"ui_track.json");
-                            if(File.Exists(lj))TryAddTrack(result,seen,dir,folder,layout,lj);
-                        }
-                    }
-                }
+            ulong fp=ComputeDirFingerprint(root);
+            var cached=TryReadTracksCache(ac,fp,builtIn);
+            if(cached!=null){scannedTracks=cached;return cached;}
+
+            var result=new List<TrackData>(builtIn);
+            var builtInKeys=new HashSet<string>(builtIn.Select(t=>t.Key),StringComparer.OrdinalIgnoreCase);
+            // Enrich built-in tracks in parallel
+            if(!string.IsNullOrEmpty(ac)){
+                Parallel.ForEach(builtIn,
+                    ()=>new JavaScriptSerializer{MaxJsonLength=4*1024*1024},
+                    (bt,state,ser)=>{
+                        string uiPath=bt.Layout.Length==0
+                            ?Path.Combine(ac,"content","tracks",bt.Folder,"ui","ui_track.json")
+                            :Path.Combine(ac,"content","tracks",bt.Folder,"ui",bt.Layout,"ui_track.json");
+                        EnrichTrackMeta(bt,ParseJson(uiPath,ser));
+                        return ser;
+                    },ser=>{}
+                );
             }
+            var modBag=new ConcurrentBag<TrackData>();
+            if(!string.IsNullOrEmpty(root)&&Directory.Exists(root)){
+                string[] dirs=Directory.GetDirectories(root);
+                Parallel.ForEach(dirs,
+                    ()=>new JavaScriptSerializer{MaxJsonLength=4*1024*1024},
+                    (dir,state,ser)=>{
+                        string folder=Path.GetFileName(dir);
+                        if(!ValidFolderId(folder))return ser;
+                        string uiRoot=Path.Combine(dir,"ui");
+                        if(!Directory.Exists(uiRoot))return ser;
+                        string singleJson=Path.Combine(uiRoot,"ui_track.json");
+                        if(File.Exists(singleJson)){
+                            var td=BuildModTrack(builtInKeys,dir,folder,"",singleJson,ser);
+                            if(td!=null)modBag.Add(td);
+                        }else{
+                            foreach(string sub in Directory.GetDirectories(uiRoot)){
+                                string layout=Path.GetFileName(sub);
+                                if(!ValidFolderId(layout))continue;
+                                string lj=Path.Combine(sub,"ui_track.json");
+                                if(File.Exists(lj)){
+                                    var td=BuildModTrack(builtInKeys,dir,folder,layout,lj,ser);
+                                    if(td!=null)modBag.Add(td);
+                                }
+                            }
+                        }
+                        return ser;
+                    },ser=>{}
+                );
+            }
+            var mods=modBag.OrderBy(t=>t.Folder,StringComparer.OrdinalIgnoreCase).ThenBy(t=>t.Layout,StringComparer.OrdinalIgnoreCase).ToList();
+            var seen=new HashSet<string>(builtInKeys,StringComparer.OrdinalIgnoreCase);
+            var uniqueMods=new List<TrackData>(mods.Count);
+            foreach(var td in mods)if(seen.Add(td.Key)){result.Add(td);uniqueMods.Add(td);}
+            WriteTracksCache(ac,fp,builtIn,uniqueMods);
             scannedTracks=result;
             return result;
         }
     }
 
-    static void TryAddTrack(List<TrackData> list,HashSet<string> seen,string trackDir,string folder,string layout,string uiJson){
+    static TrackData BuildModTrack(HashSet<string> builtInKeys,string trackDir,string folder,string layout,string uiJson,JavaScriptSerializer ser){
         string key=folder+(layout.Length==0?"":"-"+layout);
-        if(seen.Contains(key))return;
+        if(builtInKeys.Contains(key))return null;
         string dataRoot=layout.Length==0?trackDir:Path.Combine(trackDir,layout);
-        if(!File.Exists(Path.Combine(dataRoot,"data","surfaces.ini")))return;
-        var ui=ParseJson(uiJson);
+        if(!File.Exists(Path.Combine(dataRoot,"data","surfaces.ini")))return null;
+        var ui=ParseJson(uiJson,ser);
         int pits=(int)Math.Round(FirstNumber(Str(ui,"pitboxes"),0));
         if(pits<1)pits=2;
         double dist=FirstNumber(Str(ui,"length"),0);
@@ -433,13 +658,12 @@ public static class ModCatalog {
         }
         string aiFile=Path.Combine(dataRoot,"ai","fast_lane.ai");
         bool hasAi=File.Exists(aiFile)&&new FileInfo(aiFile).Length>=128;
-        seen.Add(key);
         var td=new TrackData{
             Folder=folder,Layout=layout,Name=name,Variant=variant,
             Boxes=pits,Meters=(int)Math.Round(dist),Kind=hasAi?"mod":"solo",LocalMod=true
         };
         EnrichTrackMeta(td,ui);
-        list.Add(td);
+        return td;
     }
 
     static void EnrichTrackMeta(TrackData td,Dictionary<string,object> ui){

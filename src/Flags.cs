@@ -8,6 +8,13 @@ internal static class Flags {
     static readonly object sync=new object();
     static readonly Dictionary<string,Bitmap> cache=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
 
+    internal static void ClearCache(){
+        lock(sync){
+            foreach(var b in cache.Values)if(b!=null)try{b.Dispose();}catch{}
+            cache.Clear();
+        }
+    }
+
     internal static Bitmap Get(string countryNorm,int w=22,int h=15){
         string key=(countryNorm??"").Trim()+"|"+w+"x"+h;
         lock(sync){

@@ -64,7 +64,15 @@ partial class Race : UserControl {
     public volatile bool PauseEntry;
     public bool Reconnecting{get;private set;}
     public bool Launched{get{return launched;}}
-    public volatile bool BackgroundMode;
+    volatile bool backgroundMode;
+    public bool BackgroundMode{
+        get{return backgroundMode;}
+        set{
+            if(backgroundMode==value)return;
+            backgroundMode=value;
+            if(!value)try{wake.Set();}catch{}
+        }
+    }
     volatile bool gameRunning;
     public bool GameRunning{get{return gameRunning;}}
     // The race worker alone owns this handle. In a long race, checking the
@@ -90,6 +98,7 @@ partial class Race : UserControl {
     public event Action Updated;
     public System.Threading.Tasks.Task<int> Work;
     readonly ManualResetEvent cancel=new ManualResetEvent(false);
+    readonly AutoResetEvent wake=new AutoResetEvent(false);
     Race ui{get{return this;}}
     DateTime noticeUntil=DateTime.MinValue;
     public string VenueId{get{return eventId;}}
@@ -156,10 +165,17 @@ partial class Race : UserControl {
             }
             var child=Process.Start(s);
             if(!AssignProcessToJobObject(job,child.Handle)){try{child.Kill();}catch{}throw new Exception("Windows 未能接管子进程，请从文件夹直接启动。");}
-            child.OutputDataReceived+=(o,e)=>{};
-            child.ErrorDataReceived+=(o,e)=>{};
-            child.BeginOutputReadLine();child.BeginErrorReadLine();return child;
+            try{child.PriorityClass=ProcessPriorityClass.Normal;}catch{}
+            DrainNull(child.StandardOutput.BaseStream);
+            DrainNull(child.StandardError.BaseStream);
+            return child;
         }
+    }
+    static void DrainNull(Stream stream){
+        if(stream==null)return;
+        System.Threading.Tasks.Task.Run(async()=>{
+            try{await stream.CopyToAsync(Stream.Null,4096).ConfigureAwait(false);}catch{}
+        });
     }
     void Save(string text){
         try{File.WriteAllText(logfile,DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")+"  "+role+Environment.NewLine+text,Encoding.UTF8);}catch{}
@@ -543,7 +559,7 @@ partial class Race : UserControl {
                 bool background=BackgroundMode;
                 bool racing=!test&&running&&launched&&verified&&lastReady;
                 long tick=sw.ElapsedMilliseconds;
-                bool refreshPeer=net!=null&&(!racing||sampledPeer==null||tick-sampledAt>=(background?15000:5000));
+                bool refreshPeer=net!=null&&(!racing||sampledPeer==null||tick-sampledAt>=(background?30000:5000));
                 if(refreshPeer){
                     sampledAt=tick;sampledPeer=null;sampledHub=false;
                     try{sampledPeer=PeerInfo(out sampledHub);}catch{}
@@ -574,7 +590,7 @@ partial class Race : UserControl {
                             if(!verified && human==0 && s.session!=3 && cars.Count(x=>x.IsEntryList)<1)throw new InvalidDataException("真人可选车位数量不符。");
                             verified=true;
                         }
-                        delay=Ping();
+                        delay=(host&&racing&&background)?0:Ping();
                         if(delay>=0 && verified){
                             if(human>=0)previous=human;
                             ready=true;
@@ -640,7 +656,7 @@ partial class Race : UserControl {
                 bool stable=racing&&ready&&launched&&human==lastReportedHumans&&previousSession==s.session;
                 if(!stable)sampledAt=-30000;
                 if(ready){
-                    if(!stable||forecast==null||tick-forecastAt>=(background?12000:4000)){
+                    if(!stable||forecast==null||tick-forecastAt>=(background?30000:4000)){
                         forecast=WeatherNow();forecastAt=tick;
                     }
                     infoText+=(slow&&!host&&!launched?" · 线路波动，可手动进入":"")+"\r\n"+forecast;
@@ -687,7 +703,8 @@ partial class Race : UserControl {
                     }
                 }
                 if(test && sw.Elapsed.TotalSeconds>85)return 3;
-                if(cancel.WaitOne(launched?2600:1300))break;
+                int waitMs=quiet?5000:(launched?2600:1300);
+                if(WaitHandle.WaitAny(new WaitHandle[]{cancel,wake},waitMs)==0)break;
             }
             return 0;
         }catch(Exception e){
@@ -776,7 +793,7 @@ partial class Race : UserControl {
         if(Work!=null)await Work;
         if(server!=null)server.Dispose();if(net!=null)net.Dispose();
         AutoEntry.Clear();
-        cancel.Dispose();
+        cancel.Dispose();wake.Dispose();
     }
 }
 

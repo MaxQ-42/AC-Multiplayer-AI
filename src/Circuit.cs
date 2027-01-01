@@ -449,7 +449,14 @@ internal sealed class CourseDialog:Form{
         filter.KeyDown+=(o,e)=>{
             if(e.KeyCode==Keys.Down&&list.Items.Count>0){list.Focus();e.SuppressKeyPress=true;}
         };
-        filter.TextChanged+=(o,e)=>{clear.Visible=filter.TextLength>0;Search(Selected);};
+        var searchTick=new Timer{Interval=55};
+        searchTick.Tick+=(o,e)=>{searchTick.Stop();if(!IsDisposed)Search(Selected);};
+        FormClosed+=(o,e)=>{searchTick.Stop();searchTick.Dispose();};
+        filter.TextChanged+=(o,e)=>{
+            clear.Visible=filter.TextLength>0;
+            if(AppFiles.PreviewMode){Search(Selected);}
+            else{searchTick.Stop();searchTick.Start();}
+        };
         catBox.SelectedIndexChanged+=(o,e)=>{RebuildFacets(activeFacetKey);Search(Selected);};
         sortBox.SelectedIndexChanged+=(o,e)=>Search(Selected);
 

@@ -32,20 +32,51 @@ partial class Dashboard {
         }
         return false;
     }
-    bool background,trimmed;
+    [DllImport("kernel32.dll")]static extern bool SetProcessWorkingSetSize(IntPtr proc,IntPtr min,IntPtr max);
+    bool background,trimmed,ecoPriority;
+    long lastEcoTrim;
+    void SetEcoPriority(bool low){
+        if(preview||ecoPriority==low)return;
+        ecoPriority=low;
+        try{Process.GetCurrentProcess().PriorityClass=low?ProcessPriorityClass.BelowNormal:ProcessPriorityClass.Normal;}catch{}
+    }
     void SetBackground(bool value){
         background=value;
         if(race!=null)race.BackgroundMode=value;
         if(value)ReleaseArtwork();
-        else if(trimmed){trimmed=false;Invalidate(true);}
+        else{
+            SetEcoPriority(false);
+            if(trimmed){trimmed=false;Invalidate(true);}
+        }
     }
     void ReleaseArtwork(){
-        if(trimmed||!arranged||Disposing||IsDisposed)return;
-        if(WindowState!=FormWindowState.Minimized&&!(background&&race!=null&&race.GameRunning))return;
-        trimmed=true;Theme.TrimPreviews(this);
+        if(!arranged||Disposing||IsDisposed)return;
+        bool inGame=race!=null&&race.GameRunning;
+        bool eco=WindowState==FormWindowState.Minimized||(background&&inGame);
+        if(!inGame)SetEcoPriority(false);
+        if(!eco)return;
+        if(inGame)SetEcoPriority(true);
+        if(!trimmed){
+            trimmed=true;
+            Theme.TrimPreviews(this);
+            ModCatalog.ClearVisualCache();
+            Flags.ClearCache();
+            if(dragLayer!=null)dragLayer.Release();
+            if(!preview){
+                long now=Stopwatch.GetTimestamp();
+                if(lastEcoTrim==0||(now-lastEcoTrim)>=Stopwatch.Frequency*20){
+                    lastEcoTrim=now;
+                    try{
+                        GC.Collect(2,GCCollectionMode.Optimized,false);
+                        SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle,(IntPtr)(-1),(IntPtr)(-1));
+                    }catch{}
+                }
+            }
+        }
     }
     void LinkStatus(Race r){
         if(IsDisposed||Disposing||race!=r)return;
+        if(!r.GameRunning)SetEcoPriority(false);
         ReleaseArtwork();
         SyncStatus();
     }

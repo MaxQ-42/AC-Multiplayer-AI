@@ -1,6 +1,7 @@
 param([string]$OutDir=$PSScriptRoot)
 $ErrorActionPreference = 'Stop'
-# Original vector artwork. Build locally with Windows PowerShell 5.1 or PowerShell 7.
+# Original flat geometric vector artwork: Racing Speed + Interlocking Connect Link.
+# Full-bleed transparent background (CM-style high-visibility taskbar silhouette).
 Add-Type -AssemblyName System.Drawing
 $src = @'
 using System;
@@ -11,69 +12,70 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Collections.Generic;
 
-public static class TwinLineIcon {
+public static class RacingLinkIcon {
     static Color C(int v) {return Color.FromArgb(255,(v>>16)&255,(v>>8)&255,v&255);}
-    static GraphicsPath Box(float a, float r) {
-        float b=256-a, d=r*2;
-        var p=new GraphicsPath();
-        p.AddArc(a,a,d,d,180,90);p.AddArc(b-d,a,d,d,270,90);
-        p.AddArc(b-d,b-d,d,d,0,90);p.AddArc(a,b-d,d,d,90,90);
-        p.CloseFigure(); return p;
+    static PointF[] P(params float[] coords) {
+        var pts=new PointF[coords.Length/2];
+        for(int i=0;i<pts.Length;i++)pts[i]=new PointF(coords[i*2],coords[i*2+1]);
+        return pts;
     }
     static void Paint(Graphics g,int n) {
-        bool small=n<32;
+        bool tiny=n<=24;
         g.PixelOffsetMode=PixelOffsetMode.HighQuality;
         g.CompositingQuality=CompositingQuality.HighQuality;
-        float inset=small?4f:8f;
-        float radius=small?48f:52f;
-        using(var p=Box(inset,radius))
-        using(var b=new LinearGradientBrush(new PointF(0,inset),new PointF(0,256-inset),C(0x23252a),C(0x0c0d10))){
-            g.FillPath(b,p);
+        // Full-bleed flat forward-slanting interlocking racing chain-link:
+        // Upper-left Racing Red loop + Lower-right Pure White loop weaving cleanly through each other.
+        float s=0.52f;
+        Func<float,float,float> L=(c,y)=>c+s*(128f-y);
+        float topY=tiny?10f:12f, botY=256f-topY;
+        float midTop=tiny?68f:70f, midBot=256f-midTop;
+        float thick=tiny?39f:38f;
+        float gap=tiny?17f:15f;
+        float cL1=tiny?38f:39f, cR1=tiny?173f:172f;
+        float cL2=256f-cR1, cR2=256f-cL1;
+
+        // 1. Upper-left vibrant Racing Red loop (passes OVER white on lower-left, UNDER white on upper-right)
+        using(var br=new SolidBrush(C(0xff1822))){
+            g.FillPolygon(br,P(
+                L(cL1,midBot),      midBot,
+                L(cL1,topY),        topY,
+                L(cR1,topY),        topY,
+                L(cR1,topY+thick),  topY+thick,
+                L(cL1+thick,topY+thick), topY+thick,
+                L(cL1+thick,midBot-thick), midBot-thick,
+                L(cR1,midBot-thick), midBot-thick,
+                L(cR1,midBot),      midBot
+            ));
+            // Lower-right return clasp of Red loop (clean negative-space gap below White's top bar)
+            float redReturnTop=midTop+thick+gap;
+            g.FillPolygon(br,P(
+                L(cR1-thick,redReturnTop), redReturnTop,
+                L(cR1,redReturnTop),       redReturnTop,
+                L(cR1,midBot),             midBot,
+                L(cR1-thick,midBot),       midBot
+            ));
         }
-        using(var p=Box(inset+1.5f,radius-1.5f))
-        using(var pen=new Pen(Color.FromArgb(small?72:56,255,255,255),small?4f:3f)){
-            pen.LineJoin=LineJoin.Round;
-            g.DrawPath(pen,p);
-        }
-        if(small){g.TranslateTransform(-6,-6);g.ScaleTransform(1.046875f,1.046875f);}
-        // First ribbon. A tangent transition into a braking zone, followed by a narrow exit.
-        using(var p=new GraphicsPath())
-        using(var b=new LinearGradientBrush(new Point(128,56),new Point(128,200),C(0xda1b29),C(0x960c1d))){
-            p.AddLine(23,197,65,128);
-            p.AddBezier(65,128,74,113,81,105,102,101);
-            p.AddLine(102,101,128,96);
-            p.AddBezier(128,96,139,94,142,91,147,83);
-            p.AddLine(147,83,163,57);
-            p.AddLine(163,57,202,57);
-            p.AddLine(202,57,174,103);
-            p.AddBezier(174,103,166,116,158,123,140,126);
-            p.AddLine(140,126,115,131);
-            p.AddBezier(115,131,104,133,101,136,95,146);
-            p.AddLine(95,146,64,197);
-            p.CloseFigure();g.FillPath(b,p);
-        }
-        // Second ribbon is narrower, with the dark inter-line space kept visible at 16 px.
-        using(var p=new GraphicsPath())
-        using(var b=new LinearGradientBrush(new Point(128,56),new Point(128,200),C(0xc31424),C(0x780a18))){
-            p.AddLine(79,197,106,152);
-            p.AddBezier(106,152,109,146,112,144,121,142);
-            p.AddLine(121,142,145,137);
-            p.AddBezier(145,137,166,133,177,122,185,109);
-            p.AddLine(185,109,217,57);p.AddLine(217,57,238,57);
-            p.AddLine(238,57,199,121);
-            p.AddBezier(199,121,189,138,176,150,152,155);
-            p.AddLine(152,155,133,159);
-            p.AddBezier(133,159,126,160,122,163,118,170);
-            p.AddLine(118,170,102,197);
-            p.CloseFigure();g.FillPath(b,p);
-        }
-        // White timing gates
-        using(var b=new SolidBrush(C(0xf1f1f3))){
-            float x=129, y=176;
-            for(int k=0;k<3;k++){
-                g.FillPolygon(b,new[]{new PointF(x,y+21),new PointF(x+13,y),new PointF(x+31,y),new PointF(x+18,y+21)});
-                x+=26;
-            }
+
+        // 2. Lower-right Pure White loop (exact 180-deg symmetry, passes OVER red on upper-right, UNDER red on lower-left)
+        using(var bw=new SolidBrush(C(0xffffff))){
+            g.FillPolygon(bw,P(
+                L(cR2,midTop),      midTop,
+                L(cR2,botY),        botY,
+                L(cL2,botY),        botY,
+                L(cL2,botY-thick),  botY-thick,
+                L(cR2-thick,botY-thick), botY-thick,
+                L(cR2-thick,midTop+thick), midTop+thick,
+                L(cL2,midTop+thick), midTop+thick,
+                L(cL2,midTop),      midTop
+            ));
+            // Upper-left return clasp of White loop (clean negative-space gap above Red's bottom bar)
+            float whiteReturnBot=midBot-thick-gap;
+            g.FillPolygon(bw,P(
+                L(cL2,midTop),             midTop,
+                L(cL2+thick,midTop),       midTop,
+                L(cL2+thick,whiteReturnBot), whiteReturnBot,
+                L(cL2,whiteReturnBot),     whiteReturnBot
+            ));
         }
     }
     static byte[] Render(int n){
@@ -149,7 +151,6 @@ public static class TwinLineIcon {
         }
         foreach(int n in sizes){
             if(n==256){
-                // Some WinForms Icon constructors do not treat the 0/0 size as 256.
                 using(var mem=new MemoryStream(layers[layers.Count-1]))
                 using(var b=Image.FromStream(mem))if(b.Width!=256||b.Height!=256)throw new InvalidDataException("Invalid PNG size");
                 continue;
@@ -159,14 +160,12 @@ public static class TwinLineIcon {
     }
 }
 '@
-if (-not ('TwinLineIcon' -as [type])) {
+if (-not ('RacingLinkIcon' -as [type])) {
     if($PSVersionTable.PSEdition -eq 'Core') {
         Add-Type -TypeDefinition $src -ReferencedAssemblies 'System.Drawing.Common','System.Drawing.Primitives','System.Collections','System.Runtime.InteropServices','System.Private.Windows.Core','System.Private.Windows.GdiPlus'
     } else {
         Add-Type -TypeDefinition $src -ReferencedAssemblies 'System.Drawing'
     }
 }
-[TwinLineIcon]::Make([IO.Path]::GetFullPath($OutDir))
+[RacingLinkIcon]::Make([IO.Path]::GetFullPath($OutDir))
 Get-FileHash -LiteralPath "$OutDir\app.ico","$OutDir\app.png"
-
-

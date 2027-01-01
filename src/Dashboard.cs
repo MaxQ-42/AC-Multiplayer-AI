@@ -277,16 +277,19 @@ partial class Dashboard:Form{
                 RefreshForm();
             }
         }
+        ModCatalog.ClearVisualCache();
     }
     void PickCarWithSearch(bool mine){
         if(Id=="silverstone"||ids==null||ids.Length==0)return;
         int idx=mine?0:seatIndex;
         if(idx>=settings.humanCount)return;
         using(var dlg=new CarPickerDialog(ids,settings.HumanModel(idx),mine?"搜索房主车型":"搜索车手车型")){
-            if(dlg.ShowDialog(this)!=DialogResult.OK||string.IsNullOrEmpty(dlg.Selected))return;
-            settings.SetHuman(idx,dlg.Selected,null,settings.HumanSlot(idx));
-            dirty=true;RefreshForm();
+            if(dlg.ShowDialog(this)==DialogResult.OK&&!string.IsNullOrEmpty(dlg.Selected)){
+                settings.SetHuman(idx,dlg.Selected,null,settings.HumanSlot(idx));
+                dirty=true;RefreshForm();
+            }
         }
+        ModCatalog.ClearVisualCache();
     }
     void OpenUpdater(){
         CommitInputs();
@@ -303,6 +306,8 @@ partial class Dashboard:Form{
     }
     async void SilentUpdateCheck(){
         if(preview)return;
+        await Task.Delay(1800);
+        if(IsDisposed||closing)return;
         var cfg=Updater.LoadConfig();
         if(!cfg.autoCheck||cfg.manifestUrls==null||cfg.manifestUrls.Length==0)return;
         try{

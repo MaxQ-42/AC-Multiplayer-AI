@@ -524,10 +524,17 @@ internal sealed class CarPickerDialog:Form {
         accept=Theme.Btn(this,"使用此车型",820,572,224,46,Choose,true);
         AcceptButton=accept;CancelButton=cancel;
 
+        var searchTick=new System.Windows.Forms.Timer{Interval=55};
+        searchTick.Tick+=(o,e)=>{searchTick.Stop();if(!IsDisposed)Search(Selected);};
+        FormClosed+=(o,e)=>{searchTick.Stop();searchTick.Dispose();};
         list.SelectedIndexChanged+=(o,e)=>{if(!searching)UpdatePreview();};
         list.MouseDoubleClick+=(o,e)=>{if(e.Button==MouseButtons.Left&&list.IndexFromPoint(e.Location)>=0)Choose();};
         filter.KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Down&&list.Items.Count>0){list.Focus();e.SuppressKeyPress=true;}};
-        filter.TextChanged+=(o,e)=>{clear.Visible=filter.TextLength>0;Search(Selected);};
+        filter.TextChanged+=(o,e)=>{
+            clear.Visible=filter.TextLength>0;
+            if(AppFiles.PreviewMode){Search(Selected);}
+            else{searchTick.Stop();searchTick.Start();}
+        };
         seriesBox.SelectedIndexChanged+=(o,e)=>{RebuildFacets(activeFacetKey);Search(Selected);};
         yearBox.SelectedIndexChanged+=(o,e)=>{RebuildFacets(activeFacetKey);Search(Selected);};
         sortBox.SelectedIndexChanged+=(o,e)=>Search(Selected);
