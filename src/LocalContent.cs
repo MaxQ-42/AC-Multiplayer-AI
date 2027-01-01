@@ -95,7 +95,9 @@ internal static class LocalContent {
         if(skins!=null)for(int j=0;j<models.Length;j++){
             // A server string must first resolve to an installed catalog entry.
             string paint=skins[j];
-            if(string.IsNullOrEmpty(paint)||!Garage.SkinsFor(models[j]).Contains(paint))continue;
+            if(string.IsNullOrEmpty(paint))continue;
+            if(!AutoEntry.SafeSkin(paint)||!Garage.SkinsFor(models[j]).Contains(paint))
+                throw new InvalidOperationException("缺少涂装 "+Garage.DisplayName(models[j])+"。请安装房主使用的同版涂装，再点「刷新模组」。");
             if(!Directory.Exists(Path.Combine(game,"content","cars",models[j],"skins",paint)))
                 throw new InvalidOperationException("缺少涂装 "+Garage.DisplayName(models[j])+" / "+paint+"。请安装同版完整车包，或让房主换一套涂装。");
         }
@@ -107,7 +109,8 @@ internal static class UserChoices {
     static string[] Options(){try{return File.Exists(file)?File.ReadAllLines(file):new string[0];}catch{return new string[0];}}
     internal static bool Relay{get{return Options().Contains("relay");}}
     internal static bool Join{get{return Options().Contains("join");}}
-    internal static void Set(bool join,bool relay){Setup.AtomicText(file,(join?"join":"home")+"\r\n"+(relay?"relay":"auto"));}
+    internal static bool View{get{return !Options().Contains("original-display");}}
+    internal static void Set(bool join,bool relay,bool view){Setup.AtomicText(file,(join?"join":"home")+"\r\n"+(relay?"relay":"auto")+"\r\n"+(view?"smooth-display":"original-display"));}
 }
 
 internal static class Health {
@@ -151,6 +154,8 @@ internal static class Health {
         result.Add(new Item("Steam",steam?0:2,steam?"已登录":"请登录后重新检测","先启动 Steam 并登录自己的账号。多人选座时使用该账号预留车位，入场前不要切换账号。","打开 Steam","steam://open/main"));
         result.Add(new Item("神力科莎",ac?0:2,ac?"已定位游戏":"未找到 acs.exe",ac?"已找到游戏目录\r\n"+game:"在 Steam 安装原版 Assetto Corsa，启动一次，再重新检测。若刚移动过游戏，请重启本程序。","Steam 游戏库","steam://nav/games/details/244210"));
         result.Add(new Item("Content Manager",cm==null?0:2,cm==null?"启动路径可用":"未找到可用的启动方式",(cm==null?"CM 启动方式已配置。":cm)+"\r\n使用普通权限运行 CM，选择 AC 目录并关联 acmanager 链接。CM 在后台也可识别。","CM 官网",Cm));
+        bool styleWarning;string styleDetail=Visibility.WeatherDetail(out styleWarning);
+        result.Add(new Item("天气与画质",styleWarning?1:0,styleWarning?"检查 Weather FX":styleDetail.Split('\r')[0],styleDetail));
         result.Add(new Item("CSP",csp?0:2,csp?"已检测到加载器":"需要安装或启用","在 CM 的「设置 → Custom Shaders Patch」安装并启用 CSP。此处只能检查 dwrite.dll 和扩展目录，是否能实际加载需进入游戏确认。","CSP 官网",Patch));
         string conflict=active?"":Ports();
         bool online=NetworkInterface.GetIsNetworkAvailable();

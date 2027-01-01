@@ -8,6 +8,16 @@
 
 ---
 
+## 6.6.2 双端更新
+
+- 房主在「比赛流程 → 暖胎圈」选择静止或滚动发车。默认关闭。开启后额外编队一圈，过线统一亮五盏绿灯。真人按提示跟车，房主可用 Ctrl + Shift + F8 提前放行。
+- 距离和速度提示由房主服务器向各车手的 CSP 下发。无需另装本地 Rolling Start。客户端需支持并允许服务器脚本，关闭脚本时请留意游戏内聊天。
+- 「AI 对手」新增超车策略、四款 Oreca 07 的过弯抓地和制动减速度设置。Daytona IMSA 2026 的自动值是 2.55 g 和 19.4 m/s²。攻击时保留原有线路检查，允许争位中的 AI 短暂收油。原车文件、功率和空气动力学参数保持不变。
+- 天气按赛道当地时间和比赛日期同步。支持夏令时和手动时区，保留本机 Pure 和后期滤镜。新增 CM 内容监测和发车位检查，缺少必要资源时给出具体提示。
+- 两端主动尝试直连，保留低延迟优先路由和中转回退。联机时可临时开启 CSP 精确远车显示和新版烟雾计算，退出后恢复。可在「连接与启动」关闭。
+
+双方关房退出游戏后，在联机程序顶部点「更新」。首次安装仍需房主私发完整双端安装包。这里的文件只用于升级已有安装，不含配对信息、车辆或赛道。
+
 ## v6.6.1 开房和联机修复
 
 - 6.5 和 6.6 在顶部点 **更新 → 一键更新并重启**。6.4 在 **设置与分享 → 在线更新** 中点 **立即检查更新**，再点 **下载并更新重启**。
@@ -15,7 +25,7 @@
 - 房主端兼容已验证的 Daytona IMSA 2026 发车位和四款 YZD Oreca 07。AI 物理数据在本机生成，保留原赛道和车辆文件。双方仍需安装同版本的赛道和车包。
 - 首次安装请使用房主私发的完整安装包。GitHub 上的更新程序用于升级已有安装。
 
-## 核心特性（v6.6.1）
+## 核心特性（v6.6.2）
 
 ### 1. 极速启动与赛中极低资源占用（Eco Mode）
 - **近 20 倍极速启动**：内置本机车库与赛道二进制元数据缓存（`cars-v66.bin` / `tracks-v66.bin`，按 AC 目录指纹自动增量失效）+ 多核并行冷扫，630 辆车 + 345 赛道布局加载从 ~3.1 秒降至日常 **~64 ms**（整体初始化 **~167 ms**）；优化涂装快速解析与车库/赛道搜索防抖。
@@ -96,7 +106,7 @@
 │   ├── Theme.cs / Responsive.cs / WheelRouter.cs  # 暗色视觉、响应式缩放与滚轮路由
 │   └── app.ico / app.png / colors.txt / build-icon.ps1
 ├── scripts/
-│   └── release-update.ps1    # 一键编译轻量更新壳（~0.6 MB）并生成 manifest.json
+│   └── release-update.ps1    # 一键编译轻量更新壳（~0.9 MB）并生成 manifest.json
 ├── COLLABORATION.md          # 模块边界与多 Agent 协作规范
 └── README.md
 ```
@@ -105,15 +115,16 @@
 
 ## 从源码构建轻量更新程序
 
-在 64 位 Windows 上使用 .NET Framework 4.8 编译器，从仓库根目录运行以下命令。
+在 64 位 Windows 上使用 PowerShell 7 和 .NET Framework 4.8 编译器。将 $Engine 设为已安装的 0.1.32 兼容服务器目录，仅用作编译引用。先编译插件，随后在仓库根目录生成更新。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\release-update.ps1 `
-  -Version "6.6.1" -OutDir ".\release-v6.6.1" `
-  -Notes "修复联机组件和 Daytona IMSA、LMP2 开房问题"
+& .\src\plugin\build.ps1 -Engine $Engine
+& .\scripts\release-update.ps1 `
+  -Version "6.6.2" -OutDir ".\release-v6.6.2" `
+  -Notes "更新本地赛道时间、滚动发车与 AI 争位策略"
 ```
 
-`release-v6.6.1/` 中的 `ACMultiplayerAI-6.6.1.exe` 和 `manifest.json` 是在线更新所需的两个文件。清单包含版本、文件大小、SHA-256 和下载地址。
+`release-v6.6.2/` 中的 `ACMultiplayerAI-6.6.2.exe` 和 `manifest.json` 是在线更新所需的两个文件。清单包含版本、文件大小、SHA-256 和下载地址。
 
 ---
 
@@ -129,3 +140,5 @@ powershell -ExecutionPolicy Bypass -File .\scripts\release-update.ps1 `
 - 联机服务核心基于 [AssettoServer](https://github.com/compujuckel/AssettoServer)
 - 端到端组网通道基于 [EasyTier](https://github.com/EasyTier/EasyTier)
 - 客户端快速进房协议兼容 [Content Manager](https://acstuff.club/app/) 与 [Custom Shaders Patch](https://acstuff.club/patch/)
+
+- 离线时区索引来自 @photostructure/tz-lookup 11.8.0，适用 [CC0 1.0](src/TZ-LOOKUP-LICENSE.txt)。服务器使用 NodaTime 处理当地时间。

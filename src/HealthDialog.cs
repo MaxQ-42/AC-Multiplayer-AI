@@ -139,7 +139,7 @@ internal sealed class HealthDialog:Form {
 internal static class NetworkDialog {
     internal static void Open(IWin32Window owner){
         using(var w=new Form()){
-            LocalAppearance.Window(w,"连接与启动",new Size(565,378));
+            LocalAppearance.Window(w,"连接与启动",new Size(565,438));
             w.AutoScaleMode=AutoScaleMode.None;
             Theme.LabelAt(w,"连接与启动",23,12,430,42,15,true,Theme.Text);
             var box=Theme.PanelAt(w,23,64,518,134);
@@ -148,8 +148,9 @@ internal static class NetworkDialog {
             Theme.LabelAt(box,"程序自动完成配对和端口配置。直连不稳定时，双方可改为仅中转后重开房间。中转依赖可用节点，可能增加延迟。",16,57,482,67,10,false,Theme.Dim);
             var toggle=Theme.Add(w,new DarkCheck{Text="启动后直接加入朋友",Checked=UserChoices.Join,Font=Theme.Face(11,true),ForeColor=Theme.Text,Cursor=Cursors.Hand},25,212,500,35);
             Theme.LabelAt(w,"关闭时默认打开车库。开启后随时可断开连接，自己开房。\r\n设置从下次连接或启动时生效，当前比赛不受影响。",24,250,508,55,9.6f,false,Theme.Dim);
-            Theme.Btn(w,"取消",270,317,116,40,w.Close,false);
-            Theme.Btn(w,"保存设置",397,316,144,42,()=>{UserChoices.Set(toggle.Checked,mode.SelectedIndex==1);w.Close();},true);
+            var view=Theme.Add(w,new DarkCheck{Text="联机时优化远车平滑与轮胎烟雾，结束后恢复",Checked=UserChoices.View,Font=Theme.Face(10,true),ForeColor=Theme.Text,Cursor=Cursors.Hand},25,311,512,35);
+            Theme.Btn(w,"取消",270,377,116,40,w.Close,false);
+            Theme.Btn(w,"保存设置",397,376,144,42,()=>{UserChoices.Set(toggle.Checked,mode.SelectedIndex==1,view.Checked);w.Close();},true);
             w.ShowDialog(owner);
         }
     }

@@ -10,11 +10,11 @@ using System.Windows.Forms;
 
 [assembly:AssemblyTitle("神力科莎多人AI联机")]
 [assembly:AssemblyProduct("神力科莎多人AI联机")]
-[assembly:AssemblyVersion("6.6.1.0")]
-[assembly:AssemblyFileVersion("6.6.1.0")]
+[assembly:AssemblyVersion("6.6.2.0")]
+[assembly:AssemblyFileVersion("6.6.2.0")]
 internal static class AppFiles {
     internal const string Name="神力科莎多人AI联机";
-    internal const string Version="6.6.1";
+    internal const string Version="6.6.2";
     internal static bool PreviewMode{get;set;}
 #if QA && CLIENTPACK
     public static readonly bool HostPackage=false;
@@ -89,7 +89,8 @@ static class Program {
                     MessageBox.Show("联机组件未通过检查。请重新运行朋友发来的安装包修复，个人设置会保留。\r\n"+ex.Message,AppFiles.Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return 2;
                 }
-                Application.Run(new Dashboard(false));return 0;
+                if(!ControlRoom.Game)RaceView.End();
+                try{Application.Run(new Dashboard(false));}finally{RaceView.End();}return 0;
             }
         }catch(Exception e){
             if(test||prepare||qa||args.Contains("--ui-test"))File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"验证失败.txt"),e.ToString());

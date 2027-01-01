@@ -216,7 +216,7 @@ partial class Race : UserControl {
             if(!test)Post(delegate{ui.serverLine.Text=msg;ui.detail.Text="首次使用新赛道或新车辆需烘焙 AI 物理，完成后自动缓存，下次秒开。";});
         });
         opt.Save(Path.Combine(root,"current.json"));
-        laps=opt["Laps"];skill=opt["Skill"];agg=opt["Aggression"];
+        laps=opt.ServerLaps;skill=opt["Skill"];agg=opt["Aggression"];
         if(!test&&humans>1&&seatListener==null)StartMetaServer(opt);
     }
     volatile TcpListener metaListener;
@@ -300,7 +300,7 @@ partial class Race : UserControl {
         if(nodes.Length==0 || nodes.Length>6 || nodes.Any(n=>!Regex.IsMatch(n,@"^(tcp|udp|wss|https|quic)://[a-zA-Z0-9][a-zA-Z0-9.-]{1,125}(:[0-9]{1,5})?/?$")))throw new Exception("请检查 tools 下的 nodes.txt，每行填写一个共享节点。");
         string args="--bind-device false --no-tun true --disable-upnp true --private-mode true --secure-mode true --enable-encryption true --latency-first true --stun-servers stun.miwifi.com stun.chat.bilibili.com stun.hitv.com --stun-servers-v6 stun.miwifi.com stun.chat.bilibili.com stun.hitv.com --rpc-portal-whitelist 127.0.0.1/32 -r 127.0.0.1:"+rpc+" -p "+String.Join(" ",nodes);
         if(forcedRelay)args+=" --disable-p2p true --disable-udp-hole-punching true --disable-tcp-hole-punching true";
-        else args+=" --default-protocol udp --disable-p2p false --disable-udp-hole-punching false --disable-tcp-hole-punching false --disable-ipv6 false --prefer-peer-relay false"+(host?" --need-p2p true --lazy-p2p false":" --lazy-p2p true");
+        else args+=" --default-protocol udp --disable-p2p false --disable-udp-hole-punching false --disable-tcp-hole-punching false --disable-ipv6 false --prefer-peer-relay false --need-p2p true --lazy-p2p false";
         args+=host?" -l udp:24851 --hostname AC_HOST -i 10.126.126.1 --tcp-whitelist 18621 19621 18622 --udp-whitelist 19621":
               " -l udp:24852 --hostname AC_DRIVER --dhcp 10.126.126.0/24 --tcp-whitelist 0 --udp-whitelist 0 --port-forward tcp://"+ip+":18621/10.126.126.1:18621 tcp://"+ip+":18622/10.126.126.1:18622 tcp://"+ip+":19621/10.126.126.1:19621 udp://"+ip+":19621/10.126.126.1:19621";
         launchNetwork=args;
@@ -374,11 +374,14 @@ partial class Race : UserControl {
     }
     class Session {public string name{get;set;} public int timeleft{get;set;} public string track{get;set;} public string[] cars{get;set;} public int maxclients{get;set;} public int port{get;set;} public int tport{get;set;} public int cport{get;set;} public int[] durations{get;set;} public int session{get;set;} }
     class Conditions {public string currentWeatherId{get;set;} public string description{get;set;} public int ambientTemperature{get;set;} public int roadTemperature{get;set;} public int windSpeed{get;set;} }
+    volatile AutoEntry.Sky entryWeather;
     string WeatherNow(){
         try{
             var w=Query<Conditions>("api/details");
             var keys=new[]{"Clear","FewClouds","ScatteredClouds","BrokenClouds","OvercastClouds","Mist","Fog","Haze","Windy","Drizzle","LightRain","Rain","HeavyRain","Thunderstorm"};
             int k=Array.IndexOf(keys,w.currentWeatherId);
+            var sky=AutoEntry.Sky.FromServer(w.description,k,w.ambientTemperature,w.roadTemperature,w.windSpeed);
+            if(sky!=null)entryWeather=sky;
             string time=Regex.Match(w.description??"",@"^NJ3 (\d\d/\d\d \d\d:\d\d x\d{1,2})$").Groups[1].Value;
             return "服务器   "+(k<0?"未知天气":RaceSettings.schema.First(f=>f.key=="Weather").choices[k].Split(' ')[0])+"   "+time+"    气温 "+w.ambientTemperature+"°   路温 "+w.roadTemperature+"°   风 "+w.windSpeed+" km/h";
         }catch{return "天气状态暂不可用";}
@@ -390,9 +393,17 @@ partial class Race : UserControl {
         q.Proxy=null;q.AllowAutoRedirect=false;q.KeepAlive=false;q.Timeout=3800;q.ReadWriteTimeout=3800;
         using(var res=q.GetResponse())using(var reader=new StreamReader(res.GetResponseStream()))return new JavaScriptSerializer().Deserialize<T>(reader.ReadToEnd());
     }
+    // Probe the actual game UDP endpoint instead of rating a tunnel by the hub RTT.
+    // Retry a lost datagram once with a fresh socket so a late reply cannot pollute the next sample.
     int Ping(){
+        try{int r=Probe(420);if(r>=0)return r;}
+        catch(SocketException e){if(e.SocketErrorCode!=SocketError.TimedOut)throw;}
+        if(stopping)return -1;
+        return Probe(680);
+    }
+    int Probe(int timeout){
         using(var u=new UdpClient()){
-            u.Client.ReceiveTimeout=1600;u.Connect(IPAddress.Parse(ip),19621);
+            u.Client.ReceiveTimeout=timeout;u.Connect(IPAddress.Parse(ip),19621);
             var e=new IPEndPoint(IPAddress.Any,0);
             var sw=Stopwatch.StartNew();
             u.Send(new byte[]{200},1);
@@ -541,7 +552,7 @@ partial class Race : UserControl {
             if(msg!=null){ui.note.Text=msg;WarnOnce(msg);return;}
             if(!invite&&assignedTaken){ui.note.Text="此车型已被另一人占用，请重新分配车辆。";return;}
             if(invite)CmStart.Launch(CmUrl(true));
-            else AutoEntry.Launch(car,skin,track,features,laps,host);
+            else AutoEntry.Launch(car,skin,track,features,laps,host,entryWeather);
             requested=DateTime.UtcNow;noticeUntil=requested.AddSeconds(3);
             launched=true;
             ui.note.Text=invite?"已请求 CM 打开房间。请在邀请窗口选择加入。":"已请求 CM 启动游戏。若未入场，点击「用 CM 查看房间」手动加入。";
@@ -567,7 +578,9 @@ partial class Race : UserControl {
             while(!stopping){
                 EnsureNetwork();
                 if(host&&server.HasExited)throw new Exception("开服失败。请查看 engine 下的 logs 文件夹，确认端口和文件完整。");
+                bool wasRunning=gameRunning;
                 bool running=gameRunning=ObserveGame();
+                if(!test&&wasRunning&&!running)RaceView.End();
                 bool background=BackgroundMode;
                 bool racing=!test&&running&&launched&&verified&&lastReady;
                 long tick=sw.ElapsedMilliseconds;
@@ -645,7 +658,7 @@ partial class Race : UserControl {
                     if(samples.Spread>35)slow=true;
                     if(ready&&linked){
                         stats="    UDP "+(delay<1?"<1":delay.ToString())+" ms    丢包 "+(peer.loss_rate??"—");
-                        if(samples.Count>=2)stats+="    波动 "+samples.Spread+" ms";
+                        if(samples.Count>=2)stats+="    中位 "+samples.Median+" ms   波动 "+samples.Spread+" ms";
                     }
                 }else if(humans==1){route="单人房间";stats="    本机直入";}
                 else if(clients>1){

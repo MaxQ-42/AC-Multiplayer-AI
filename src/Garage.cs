@@ -76,11 +76,22 @@ partial class Garage{
             return catalog;
         }
     }
-    public string EnsureProfile(){
+    public string EnsureProfile(RaceSettings room){
         if(string.IsNullOrEmpty(profile)){
             int t;
             profile=ModCatalog.BuildVehicleProfile(id,out t);
             if(t>0)top=t;
+        }
+        // The four legacy Oreca templates shipped the server's road-car fallback values.
+        // Tune the race-bot planner only. Leave non-default or custom profiles untouched.
+        if(builtIn&&RaceSettings.Prototypes.Contains(id)&&
+           Regex.IsMatch(profile,@"(?m)^\s*MaxBrakeDeceleration: 8\.5\r?$")&&
+           Regex.IsMatch(profile,@"(?m)^\s*LateralGripG: 1\.0\r?$"))
+        {
+            // Daytona IMSA 2026 is calibrated against 15 Oreca bots at 100/100 in 60 Hz balanced mode.
+            // This is a fixed AI planner preset, never dynamic catch-up or a change to any car's files.
+            return profile.Replace("MaxBrakeDeceleration: 8.5","MaxBrakeDeceleration: "+room.PrototypeValue(false))
+                          .Replace("LateralGripG: 1.0","LateralGripG: "+room.PrototypeValue(true));
         }
         return profile;
     }
@@ -140,7 +151,7 @@ partial class Garage{
             }
             int at=yml.IndexOf("    VehicleProfiles:");
             if(at<0)throw new InvalidDataException("缺少车辆物理模板");
-            var profiles=unique.Select(k=>All[k].EnsureProfile()).ToArray();
+            var profiles=unique.Select(k=>All[k].EnsureProfile(r)).ToArray();
             yml=yml.Substring(0,at)+"    VehicleProfiles:\r\n"+string.Join("\r\n",profiles)+"\r\n";
             yml=RaceSettings.Set(yml,"MaxSpeedKph",Math.Max(200,unique.Max(k=>All[k].top)),true);
             ini=RaceSettings.Set(ini,"CARS",string.Join(";",unique));

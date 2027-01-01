@@ -10,41 +10,20 @@ using System.Text.RegularExpressions;
 // Compatibility for the v8 race-physics compiler supplied with the dual-role installer.
 // All work stays under the launcher's cache. Never edit the player's track or cars.
 internal static class RacePhysicsCompatibility {
-    const string Timing="rt_daytona_timing.kn5";
-    const string KnownTiming="FF4689FC8ABDCB7583A2538E258E2038768A148A672648D89F934BBB7ED36221";
     const string Reference="F5105442D1860930AB08FAF01209D1906630EBFD77AD5E47B378D2667E517016";
     static string Digest(Stream stream){
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
     }
-    static bool Daytona(TrackData t){
-        return t.Folder=="rt_daytona" && t.Layout.StartsWith("layout_imsa_",StringComparison.OrdinalIgnoreCase)
-            && ModCatalog.ValidFolderId(t.Layout);
-    }
     internal static string Revision(TrackData track,string folder){
-        if(!Daytona(track))return "";
-        var f=new FileInfo(Path.Combine(folder,Timing));
-        return f.Exists?"|grid-v1:"+f.Length+":"+f.LastWriteTimeUtc.Ticks:"";
+        var stamp=new StringBuilder("|grid-v3");
+        try{
+            foreach(string name in TrackGrid.Files(folder,track.Layout)){
+                var f=new FileInfo(Path.Combine(folder,name));
+                stamp.Append('|').Append(name).Append(':').Append(f.Exists?f.Length:-1).Append(':').Append(f.Exists?f.LastWriteTimeUtc.Ticks:0);
+            }
+        }catch(IOException){stamp.Append("|incomplete");}
+        return stamp.ToString();
     }
-    static byte[] TimingCopy(TrackData track,string folder){
-        if(!Daytona(track))return null;
-        string path=Path.Combine(folder,Timing);
-        if(!File.Exists(path)||new FileInfo(path).Length!=133129)return null;
-        byte[] data=File.ReadAllBytes(path);
-        using(var s=new MemoryStream(data,false))if(Digest(s)!=KnownTiming)return null;
-        // Only the parent transforms for 0..35 are hidden. Do not change any matrix,
-        // mesh, pit position, or record at an unknown offset.
-        var seen=new HashSet<int>();
-        foreach(Match m in Regex.Matches(Encoding.ASCII.GetString(data),@"AC_START_(\d+)")){
-            int i=m.Index,j=i+m.Length,n;
-            if(i<8||j+73>data.Length||BitConverter.ToInt32(data,i-8)!=1||
-                BitConverter.ToInt32(data,i-4)!=m.Length||data[j+4]!=0||
-                BitConverter.ToInt32(data,j+69)!=2)continue;
-            if(!int.TryParse(m.Groups[1].Value,out n)||n<0||n>=36||!seen.Add(n))return null;
-            data[j+4]=1;
-        }
-        return seen.Count==36?data:null;
-    }
-
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
     static extern bool CreateHardLink(string name,string source,IntPtr reserved);
     sealed class Mirror:IDisposable {
@@ -56,8 +35,8 @@ internal static class RacePhysicsCompatibility {
             if(Directory.Exists(Root))throw new IOException("临时目录已存在，请重试。");
             Directory.CreateDirectory(Root);dirs.Add(Root);
         }
-        void Link(string source,string relative,byte[] replacement=null){
-            if(Path.IsPathRooted(relative)||relative.Split('/','\\').Any(p=>!ModCatalog.ValidFolderId(p)))
+        void Link(string source,string relative,byte[] replacement=null,List<long> flags=null){
+            if(Path.IsPathRooted(relative)||relative.Contains(":")||relative.Split('/','\\').Any(p=>p==".."||p==""||p.TrimEnd(' ','.')!=p))
                 throw new InvalidDataException("赛道或车辆模型文件名无效。");
             string dest=Path.GetFullPath(Path.Combine(Root,relative));
             if(!dest.StartsWith(Root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
@@ -75,6 +54,19 @@ internal static class RacePhysicsCompatibility {
                 return;
             }
             if(!File.Exists(source))throw new FileNotFoundException("赛道缺少文件 "+Path.GetFileName(source));
+            if(flags!=null){
+                // Never write through a hard link. Copy to a newly created, private file.
+                using(var input=File.OpenRead(source))
+                using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.ReadWrite)){
+                    files.Add(dest);input.CopyTo(output);
+                    foreach(long pos in flags){
+                        output.Position=pos;
+                        if(output.ReadByte()!=0)throw new InvalidDataException("发车位在准备期间已改变，请刷新赛道。");
+                        output.Position=pos;output.WriteByte(1);
+                    }
+                }
+                return;
+            }
             if((File.GetAttributes(source)&(FileAttributes.ReparsePoint|FileAttributes.ReadOnly))!=0 ||
                 !CreateHardLink(dest,source,IntPtr.Zero)){
                 using(var input=File.OpenRead(source))
@@ -83,24 +75,18 @@ internal static class RacePhysicsCompatibility {
                 }
             }else files.Add(dest);
         }
-        public void Prepare(string ac,TrackData t,byte[] timing,string[] cars){
+        public void Prepare(string ac,TrackData t,TrackGrid.Plan plan,string[] cars){
             string track=Path.Combine("content","tracks",t.Folder);
-            string src=Path.Combine(ac,track),ini="models_"+t.Layout+".ini";
-            Link(Path.Combine(src,ini),Path.Combine(track,ini));
-            bool model=true;
-            foreach(string raw in File.ReadLines(Path.Combine(src,ini))){
-                string line=raw.Trim();
-                if(line.StartsWith("[")&&line.EndsWith("]")){
-                    string section=line.Substring(1,line.Length-2).Trim().ToUpperInvariant();
-                    model=section=="MODEL"||section.StartsWith("MODEL_");
-                }
-                if(!model||!line.StartsWith("FILE=",StringComparison.OrdinalIgnoreCase))continue;
-                string name=line.Substring(5).Split(';')[0].Trim();
-                if(name.Length==0)continue;
-                if(!name.EndsWith(".kn5",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("赛道模型格式不支持。");
-                Link(Path.Combine(src,name),Path.Combine(track,name),string.Equals(name,Timing,StringComparison.OrdinalIgnoreCase)?timing:null);
+            string src=Path.Combine(ac,track),ini=TrackGrid.Ini(t.Layout);
+            var list=new StringBuilder();int index=0;
+            foreach(string name in plan.Models){
+                List<long> flags;plan.Fix.TryGetValue(name,out flags);
+                Link(Path.Combine(src,name),Path.Combine(track,name),null,flags);
+                list.Append("[MODEL_").Append(index++).Append("]\r\nFILE=").Append(name).Append("\r\n");
             }
-            foreach(string f in new[]{@"data\surfaces.ini",@"ai\fast_lane.ai"}){
+            Link(null,Path.Combine(track,ini),Encoding.UTF8.GetBytes(list.ToString()));
+            foreach(string f in new[]{@"data\surfaces.ini",@"ai\fast_lane.ai",@"ai\pit_lane.ai"}){
+                if(f.EndsWith("pit_lane.ai")&&!File.Exists(Path.Combine(src,t.Layout,f)))continue;
                 string name=Path.Combine(track,t.Layout,f);Link(Path.Combine(ac,name),name);
             }
             foreach(string car in cars){
@@ -136,11 +122,13 @@ internal static class RacePhysicsCompatibility {
             }
         }
         string[] remaining=models.Where(m=>!known.Contains(m)).ToArray();
-        var timing=TimingCopy(t,Path.Combine(ac,"content","tracks",t.Folder));
-        if(timing==null)compile(ac,remaining);
+        var plan=TrackGrid.Inspect(Path.Combine(ac,"content","tracks",t.Folder),t.Layout);
+        if(plan.Trouble==null&&plan.Count<2&&t.LocalMod)
+            throw new InvalidDataException(t.FullName+" 只有 "+plan.Count+" 个连续发车位，不能安排 AI 正赛。请选择带完整发车格的竞赛布局。");
+        if(plan.Trouble!=null||(plan.Hidden==0&&plan.Skipped==0))compile(ac,remaining);
         else using(var mirror=new Mirror(Path.GetDirectoryName(temp))){
-            if(report!=null)report("正在临时副本中读取 Daytona 发车位，首次准备可能需要一点时间…");
-            mirror.Prepare(ac,t,timing,remaining);
+            if(report!=null)report("正在检查 "+t.FullName+" 的发车位和路面，保留原始赛道…");
+            mirror.Prepare(ac,t,plan,remaining);
             compile(mirror.Root,remaining);
         }
         if(known.Count!=0){
@@ -159,6 +147,15 @@ internal static class RacePhysicsCompatibility {
         if(line.Contains("GRAPHICS_OFFSET"))return "车辆参数 car.ini 中的 GRAPHICS_OFFSET 无法解析，请检查车包版本。";
         if(line.Length>180)line=line.Substring(0,180)+"…";
         return "无法为此赛道和车辆生成 AI 物理数据。"+(line.Length>0?"\n"+line:"");
+    }
+
+    internal static int Capacity(string path){
+        using(var codec=new Codec())using(var data=codec.Read(path,false))using(var reader=new BinaryReader(data)){
+            if(Encoding.ASCII.GetString(reader.ReadBytes(8))!="ASRPHY01")throw new InvalidDataException("AI 物理数据格式无效。");
+            int version=reader.ReadInt32(),count=reader.ReadInt32();
+            if((version!=8&&version!=9)||count<2||count>254)throw new InvalidDataException("AI 发车位不足。");
+            return count;
+        }
     }
 
     // Same x64 Brotli codec as the bundled server. The launcher targets .NET

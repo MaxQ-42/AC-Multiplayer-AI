@@ -21,6 +21,26 @@ public static class AutoEntry{
     internal static bool SafeSkin(string skin){
         return !string.IsNullOrEmpty(skin)&&skin.Length<=100&&!skin.Contains("..")&&skin.IndexOfAny(new[]{'/','\\',':','*','?','"','<','>','|','\r','\n'})<0;
     }
+    internal sealed class Sky {
+        internal int Seconds,Rate,Air,Road,Wind;
+        internal string Weather;
+        internal static Sky FromServer(string desc,int key,int air,int road,int wind){
+            Match m=Regex.Match(desc??"",@"^NJ3 \d\d/\d\d (\d\d):(\d\d) x(\d{1,2})$");
+            if(!m.Success)return null;
+            int h=int.Parse(m.Groups[1].Value),min=int.Parse(m.Groups[2].Value),rate=int.Parse(m.Groups[3].Value);
+            if(h>23||min>59||rate>60)return null;
+            string[] fallback={"3_clear","4_mid_clear","5_light_clouds","6_mid_clouds","7_heavy_clouds","2_light_fog","1_heavy_fog","2_light_fog","4_mid_clear","6_mid_clouds","7_heavy_clouds","7_heavy_clouds","7_heavy_clouds","7_heavy_clouds"};
+            return new Sky{Seconds=h*3600+min*60,Rate=rate,Air=Math.Min(60,Math.Max(-30,air)),Road=Math.Min(90,Math.Max(-30,road)),
+                Wind=Math.Max(0,Math.Min(100,wind)),Weather=key>=0&&key<fallback.Length?fallback[key]:"3_clear"};
+        }
+        internal string Seed(string text){
+            string angle=((Seconds/3600.0-13)*16).ToString("0.#####",System.Globalization.CultureInfo.InvariantCulture);
+            return text.Replace("\nSUN_ANGLE=16","\nSUN_ANGLE="+angle).Replace("\nTIME_MULT=1","\nTIME_MULT="+Rate)
+                .Replace("\nAMBIENT=22","\nAMBIENT="+Air).Replace("\nROAD=28","\nROAD="+Road)
+                .Replace("\nNAME=3_clear","\nNAME="+Weather).Replace("\nSPEED_KMH_MAX=0","\nSPEED_KMH_MAX="+Wind)
+                .Replace("\nSPEED_KMH_MIN=0","\nSPEED_KMH_MIN="+Wind);
+        }
+    }
     public static string Build(string model,string skin,string track,string[] features,int laps,long account,string name){
         if(!Regex.IsMatch(model??"",@"^[a-zA-Z0-9_.-]+$")||model.Contains("..")||TrackData.Find(track)==null||!SafeSkin(skin))
             throw new InvalidDataException("服务器车型、涂装或赛道无效，请确认本机已安装对应模组并刷新内容。");
@@ -41,9 +61,10 @@ public static class AutoEntry{
     }
     static string last;
     public static void Clear(){
+        RaceView.End();
         var f=Interlocked.Exchange(ref last,null);if(f!=null)try{File.Delete(f);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
-    public static void Launch(string model,string skin,string track,string[] features,int laps,bool host){
+    internal static void Launch(string model,string skin,string track,string[] features,int laps,bool host,Sky sky=null){
         var a=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess","ActiveUser",0);
         long account=a is int?(long)unchecked((uint)(int)a):0;
         var documents=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -56,17 +77,16 @@ public static class AutoEntry{
         }catch(IOException){}
         if(name=="")name=host?"AC Driver 1":"AC Driver 2";
         string config=Build(model,skin,track,features,laps,account,name);
+        if(sky!=null)config=sky.Seed(config);
         Clear();
         string dir=Path.Combine(Path.GetTempPath(),"AC-MultiplayerAI-Join");
         Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,Guid.NewGuid().ToString("N")+".ini");
         File.WriteAllText(path,config,new UTF8Encoding(false));last=path;
-        try{CmStart.LaunchFile(path,host);}
+        try{RaceView.Start();CmStart.LaunchFile(path,host);}
         catch{Clear();throw;}
         System.Threading.Tasks.Task.Delay(90000).ContinueWith(_=>{
-            if(Interlocked.CompareExchange(ref last,null,path)==path)try{File.Delete(path);}catch{}
+            if(Interlocked.CompareExchange(ref last,null,path)==path){try{File.Delete(path);}catch{} if(!ControlRoom.Game)RaceView.End();}
         },System.Threading.Tasks.TaskScheduler.Default);
     }
 }
-
-

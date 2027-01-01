@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory=$true)][string]$Version,
     [string]$Notes = "双端合一 · 全量官车/Mod自动扫描 + 自定义比赛组别 + 单页滚动逐车设置 + 在线热更新",
     [string[]]$BaseUrls = @("https://github.com/MaxQ-42/AC-Multiplayer-AI/releases/download/v$Version"),
@@ -23,6 +23,7 @@ $opts = @(
     '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll',
     '/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/r:Microsoft.CSharp.dll'
 )
+$opts += "/resource:$src\plugin\NJFormation.dll,formation"
 $opts += $sources
 & $csc @opts
 if ($LASTEXITCODE) { throw "Compile failed: $uniExe" }

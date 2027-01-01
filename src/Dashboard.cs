@@ -13,8 +13,8 @@ partial class Dashboard:Form{
     static string[] tips={
         "「车型与涂装」可逐车选择。点击「统一水平」只清除水平差异，保留车辆和涂装。",
         "点击左侧 AI，在右侧为它选择车型和涂装。",
-        "时间使用赛道当地时钟。雨天需要所有车手都安装 RainFX。",
-        "练习和排位设为 0 即直接进入正赛。手动发车时关闭倒序加赛。",
+        "按赛道当地时间同步，双方保留自己的 Pure 与画质。雨天需各自安装 RainFX。",
+        "暖胎圈默认关闭。开启后额外跑 1 圈，过线自动绿旗。房主可按 Ctrl + Shift + F8 放行。",
         "损伤与消耗为 0 时关闭。100% 对应常规倍率。",
         "这里管理全房许可。房主使用手动挡预设，车手使用自己的本机设置。",
         "车手可选同款。点击车辆预览或「选车」可直接进入 CM 车库。",
@@ -128,6 +128,7 @@ partial class Dashboard:Form{
         circuit.Set(settings.Course);
         timeLabel.Text=settings["Hour"].ToString("00")+":"+settings["Minute"].ToString("00");
         weather.Text=settings.Label("Weather").Split(' ')[0];
+        UpdateClockCaption();
         summary.Text=settings.aiCount>0?"AI "+settings["Skill"]+"% · 进攻 "+settings["Aggression"]+"%":"未启用 AI";
         capacity.Text=settings.Course.Special?"练习":"上限 "+settings.AILimit;
         humanLimit.Text="上限 "+settings.Course.HumanLimit;
@@ -158,16 +159,22 @@ partial class Dashboard:Form{
         }
     }
     void OptionCard(Panel panel,Option opt,int i){
-        var c=Theme.PanelAt(panel,(i%2)*486,(i/2)*104,470,94);
-        L(c,opt.title,18,11,375,24,9.8f,true,text);
+        bool dense=opt.section==0||opt.section==2||opt.section==3;
+        bool third=opt.section==0&&i>=8;
+        int width=third?308:470;
+        var c=Theme.PanelAt(panel,third?(i-8)*324:(i%2)*486,third?332:(i/2)*(dense?83:104),width,dense?77:94);
+        var caption=Theme.LabelAt(c,opt.title,18,dense?4:11,width-36,24,9.8f,true,text);
+        if(opt.key=="Zone")zoneCaption=caption;
         if(opt.choices!=null){
-            var combo=Drop(c,opt.choices,18,46,434);
+            var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
+            if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
+            if(opt.key=="CornerG"||opt.key=="BrakeMps")tooltip.SetToolTip(combo,"仅作用于四款 Oreca 07 的 AI。自动按赛道选择，手动值随组别保存，换配置重开生效。");
             combos.Add(opt.key,combo);
             combo.SelectedIndexChanged+=(o,e)=>{if(busy)return;settings[opt.key]=combo.SelectedIndex;if(opt.key=="Order"||opt.key=="Reverse"){if((opt.key=="Order"||opt.key=="Reverse")&&combo.SelectedIndex!=0)settings.guestChooses=false;dirty=true;RefreshForm();}else Edited();};
         }else{
-            var b=Put(c,new Meter{Minimum=opt.min,Maximum=opt.max,BackColor=card,AccessibleName=opt.title},12,46,304,30);
-            var n=Num(c,328,48,79,opt.min,opt.max);
-            L(c,opt.unit,416,46,44,30,9,false,Theme.Muted);
+            var b=Put(c,new Meter{Minimum=opt.min,Maximum=opt.max,BackColor=card,AccessibleName=opt.title},12,dense?32:46,304,30);
+            var n=Num(c,328,dense?34:48,79,opt.min,opt.max);
+            L(c,opt.unit,416,dense?32:46,44,30,9,false,Theme.Muted);
             boxes.Add(opt.key,n);bars.Add(opt.key,b);
             b.ValueChanged+=(o,e)=>{if(!busy)n.Value=b.Value;};
             n.ValueChanged+=(o,e)=>{
@@ -185,11 +192,20 @@ partial class Dashboard:Form{
         count.Maximum=settings.AILimit;count.Value=settings.aiCount;((Stepper)count.Parent).RefreshLimits();
         count.Parent.Enabled=settings.AILimit>0;
         lap.Parent.Enabled=quickRace.Enabled=sessionLength.Enabled=panels[3].Enabled=!settings.Course.Special;
-        emptyAI.Text=settings.Course.Special?"自由练习布局不支持 AI。请选择常规环赛布局。":
+        emptyAI.Text=settings.Course.AIIssue!=null?settings.Course.AIIssue:settings.Course.Special?"自由练习布局不支持 AI。请选择常规环赛布局。":
             settings.AILimit==0?"真人席位已满。如需 AI，请减少真人数量或更换布局。":"尚未添加 AI，可在顶部调整 AI 数量。";
         ShowDrivers();
         foreach(var kv in boxes){kv.Value.Value=settings[kv.Key];bars[kv.Key].Value=settings[kv.Key];}
         foreach(var kv in combos)kv.Value.SelectedIndex=settings[kv.Key];
+        if(combos.ContainsKey("CornerG")){
+            bool oreca=Id=="lmp2"||GroupStore.IsDynamic(Id);
+            foreach(string key in new[]{"CornerG","BrakeMps"}){
+                var ctrl=combos[key];bool corner=key=="CornerG";
+                ctrl.Enabled=oreca;
+                var automatic=oreca?"自动 · "+(corner?(settings.trackKey=="rt_daytona-layout_imsa_2026"?"2.55":"1.75")+" g":(settings.trackKey=="rt_daytona-layout_imsa_2026"?"19.4":"15.4")+" m/s²"):"仅适用 Oreca 07";
+                if(ctrl.Items[0].ToString()!=automatic)ctrl.Items[0]=automatic;
+            }
+        }
         }finally{busy=false;ResumeLayout(false);}UpdateLabels();SyncStatus();
     }
     void CommitInputs(){
@@ -512,7 +528,28 @@ partial class Dashboard:Form{
         gridnote.Text=settings.Course.Special?"自由练习    /    此布局不支持常规 AI 环赛":mode+"    ·    "+order+"    ·    "+(invite.Checked?"灰色栏为预选，等待朋友确认。":!free&&dual?"SF26 同车，按加入顺序分配前两个车位。":multi?"开房后，由每位车手选择并确认一个预设席位。":settings.aiCount>0?( "AI 使用 "+modelsNow.Skip(n).Distinct().Count()+" 款车型    ·    "+(Id=="lmp2"?"ORECA 07 · LMP2":Id=="tcr"?"TCR Virtual":Id=="nls"?"原厂拨片街车":GroupStore.IsDynamic(Id)?GroupName:"按赛车性能组配车")):single?"仅房主参赛":"仅限真人参赛");
     }
     Button restart;
-    bool registered;
+    bool registered,greenKey;
+    string gridKey;
+    DateTime nextGridCheck;
+    void ReleaseGrid(){
+        if(!serving||blocked||race==null||!race.host||ControlRoom.Current!=race)return;
+        try{
+            var key=FormationInstall.CurrentGrid();
+            if(key==null||!FormationInstall.Green(key)){Notify("当前没有正在进行的暖胎圈。");return;}
+            Notify("已请求提前绿旗，请以赛道提示为准。总圈数保持不变。");
+        }catch(Exception ex){Notify("未能手动放行，过线仍会自动绿旗。"+ex.Message);}
+    }
+    void UpdateGridLink(bool up){
+        if(!full||preview)return;
+        if(up&&DateTime.UtcNow<nextGridCheck)return;
+        nextGridCheck=up?DateTime.UtcNow.AddSeconds(1):DateTime.MinValue;
+        string key=up?FormationInstall.CurrentGrid():null;
+        if(key==gridKey)return;
+        gridKey=key;
+        hotkey.Cursor=key==null?Cursors.Default:Cursors.Hand;
+        hotkey.ForeColor=key==null?Theme.Muted:Theme.Online;
+        hotkey.Text=key==null?(up&&!registered?"快捷键已占用":"Ctrl + Shift + F9"):(greenKey?"放行  Ctrl + Shift + F8":"点击提前绿旗放行");
+    }
     DateTime noticeUntil=DateTime.MinValue;
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint code);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd,int id);
@@ -520,12 +557,12 @@ partial class Dashboard:Form{
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr win,out uint pid);
     protected override void WndProc(ref Message m){
         if(FrameMessage(ref m))return;
-        if(m.Msg==0x312&&m.WParam.ToInt32()==3119&&registered&&serving&&!pending){
+        if(m.Msg==0x312&&((m.WParam.ToInt32()==3119&&registered)||(m.WParam.ToInt32()==3120&&greenKey))&&serving&&!pending){
             uint pid;
             GetWindowThreadProcessId(GetForegroundWindow(),out pid);
             try{
                 using(var p=Process.GetProcessById((int)pid)){
-                    if(p.ProcessName=="acs"||p.ProcessName=="acs_x86"||pid==Process.GetCurrentProcess().Id)RestartHere();
+                    if(p.ProcessName=="acs"||p.ProcessName=="acs_x86"||pid==Process.GetCurrentProcess().Id){if(m.WParam.ToInt32()==3120)ReleaseGrid();else RestartHere();}
                 }
             }catch(ArgumentException){}catch(InvalidOperationException){}
             return;
@@ -544,6 +581,8 @@ partial class Dashboard:Form{
     void Register(bool enable){
         if(enable&&!registered)registered=RegisterHotKey(Handle,3119,0x4006,0x78);
         if(!enable&&registered){UnregisterHotKey(Handle,3119);registered=false;}
+        if(enable&&!greenKey&&settings!=null&&settings["Rolling"]!=0)greenKey=RegisterHotKey(Handle,3120,0x4006,0x77);
+        if(!enable&&greenKey){UnregisterHotKey(Handle,3120);greenKey=false;}
         if(race!=null)race.Registered=registered;
         if(full)hotkey.Text=enable&&!registered?"快捷键已占用":"Ctrl + Shift + F9";
     }
@@ -584,6 +623,7 @@ partial class Dashboard:Form{
             }
         }
         if(full){
+            UpdateGridLink(up);
             read.Visible=liveButton.Visible=host;
             if(presetMenu!=null){presetMenu.Visible=!host;presetMenu.Enabled=can;}
             solo.Visible=!on&&!leaving;
@@ -829,7 +869,7 @@ partial class Dashboard:Form{
             }else if(i==1){var b=B(c,"检查或恢复雾效",20,136,428,40,()=>Visibility.Open(this));((DarkButton)b).Subtle=true;}
             else if(i==2){
                 var b1=B(c,"导入",20,136,96,40,LoadFromFile);var b2=B(c,"导出",124,136,96,40,Export);var b3=B(c,"恢复默认",228,136,102,40,ResetRace);
-                var b4=B(c,"刷新车图",338,136,110,40,()=>{Cursor=Cursors.WaitCursor;try{ModCatalog.Refresh();loadedTrack=null;RefreshForm();Notify("已刷新："+Garage.All.Count+" 辆车 · "+TrackData.All.Count+" 个赛道布局");}finally{Cursor=Cursors.Default;}});
+                var b4=B(c,"刷新模组",338,136,110,40,()=>RefreshLibrary(true));
                 ((DarkButton)b1).Subtle=((DarkButton)b2).Subtle=((DarkButton)b3).Subtle=((DarkButton)b4).Subtle=true;
             }else{
                 var upd=ActionButton(c,"检查更新",20,136,114,40,OpenUpdater,"\uE895",true);
@@ -1017,6 +1057,7 @@ partial class Dashboard:Form{
         Theme.Line(left,25,256,142);Theme.Line(left,25,466,142);
         restart=ActionButton(left,"一键重赛",15,634,164,42,RestartHere,"\uE72C",false);
         hotkey=L(left,"Ctrl + Shift + F9",8,682,178,24,8.5f,false,Theme.Muted);hotkey.TextAlign=ContentAlignment.MiddleCenter;
+        hotkey.Click+=(a,b)=>{if(gridKey!=null)ReleaseGrid();};
         circuit=Put(this,new Circuit(),221,76,292,96);
         circuit.Click+=(o,e)=>Try(ChooseTrack);
         tooltip.SetToolTip(circuit,"点击切换赛道与布局。可按赛道名搜索。");
@@ -1141,7 +1182,7 @@ partial class Dashboard:Form{
         Location=new Point(area.Left+Math.Max(0,(area.Width-Width)/2),area.Top+Math.Max(0,(area.Height-Height)/2));
         if(!preview){
             FormClosing+=OnClosingWindow;
-            if(full)Shown+=WelcomeOrJoin;
+            if(full){Shown+=WelcomeOrJoin;Shown+=WatchLibrary;}
         }
         FormClosed+=(o,e)=>{CloseQuick();tooltip.Dispose();};
     }

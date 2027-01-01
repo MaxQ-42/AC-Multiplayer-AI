@@ -29,11 +29,25 @@ public partial class RaceSettings {
 
 partial class Garage {
     static readonly string[] FormulaSkins={"16","44"};
+    bool liveSkins;
+    static string[] LocalPaint(string id,string[] preferred){
+        var live=ModCatalog.ScanSkins(id);
+        if(preferred==null||preferred.Length==0)return live;
+        if(live.Length==0){
+            var ac=Visibility.GameDir();
+            if(string.IsNullOrEmpty(ac)||!Directory.Exists(Path.Combine(ac,"content","cars",id,"skins")))return preferred;
+            return live;
+        }
+        var valid=new HashSet<string>(live,StringComparer.Ordinal);
+        return preferred.Where(x=>valid.Remove(x)).Concat(live.Where(x=>valid.Contains(x))).ToArray();
+    }
     public static string[] SkinsFor(string m){
-        if(m=="ferrari_sf26")return FormulaSkins;
         Garage g;
-        if(!All.TryGetValue(m,out g))return ModCatalog.ScanSkins(m);
-        if(g.skins==null||g.skins.Length==0)g.skins=ModCatalog.ScanSkins(m);
+        if(!All.TryGetValue(m,out g))return m=="ferrari_sf26"?LocalPaint(m,FormulaSkins):ModCatalog.ScanSkins(m);
+        if(!g.liveSkins){
+            g.skins=LocalPaint(m,g.skins??(m=="ferrari_sf26"?FormulaSkins:null));
+            g.liveSkins=true;
+        }
         return g.skins;
     }
     public static string DisplayName(string m){
@@ -155,4 +169,3 @@ partial class Garage {
         return plan;
     }
 }
-

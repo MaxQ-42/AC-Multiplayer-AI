@@ -107,6 +107,22 @@ internal sealed class Visibility:Form {
         }catch{}
         return "未读到近期 CSP 天气记录";
     }
+    internal static string WeatherDetail(out bool warning){
+        warning=false;
+        try{
+            if(!File.Exists(path)){warning=true;return "尚无 Weather FX 个人配置。请在 CM 启用 Weather FX，并选择已安装的天气风格。";}
+            byte[] ignored;
+            string selected=styleKey(File.ReadAllBytes(path),null,out ignored);
+            string rawText=File.ReadAllText(path);
+            bool enabled=!Regex.IsMatch(rawText,@"(?im)^\s*(?:ENABLED|ACTIVE)\s*=\s*0\s*(?:;.*)?$");
+            string ac=GameDir()??"";
+            bool installed=File.Exists(Path.Combine(ac,@"extension\weather",selected,"weather.lua"));
+            warning=!enabled||!installed;
+            return "天气风格  "+selected+"  ·  "+(enabled?(installed?"文件已安装":"找不到 weather.lua"):"已停用")+
+                "\r\n"+VideoSettings.Summary()+"\r\n联机同步赛道时间与天气。各自保留本机天气渲染、后期滤镜和画质配置。"+
+                (warning?"\r\n请在 CM 的 Weather FX 中选择可用的风格。":"");
+        }catch{warning=true;return "无法确认本机天气风格，请在 CM → CSP → Weather FX 检查当前选择。";}
+    }
     Label now,logStatus;
     Button go;
     string ac,next;
@@ -195,5 +211,3 @@ internal sealed class Visibility:Form {
 
     }
 }
-
-

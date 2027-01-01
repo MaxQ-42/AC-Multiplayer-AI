@@ -78,6 +78,8 @@ public partial class RaceSettings {
         FitSlots();
     }
     public void SetTrack(TrackData t){
+        if(trackKey!=t.Key)this["Zone"]=0;
+        if(t.Special)this["Rolling"]=0;
         trackKey=t.Key;
         humanCount=Math.Min(humanCount,t.HumanLimit);
         aiCount=Math.Min(aiCount,t.AILimit(humanCount));
@@ -99,20 +101,36 @@ public partial class RaceSettings {
     public static string[] exe={"开房-纽北NLS.exe","开房-纽北GT.exe","开房-斯帕.exe","开房-银石.exe"};
     public static int[] weatherId={15,16,17,18,19,21,20,23,31,4,6,7,8,1};
     public static string[] pages={"AI 对手","逐车设置","天气与时间","比赛流程","赛道与损耗","驾驶辅助"};
+    // Keep indices stable for saved profiles. Only the four Oreca planner profiles consume these values.
+    internal static readonly string[] CornerG={"1.00","1.75","2.20","2.38","2.44","2.48","2.50","2.52","2.54","2.55","2.56","2.58","2.60","2.62","2.64","2.66","2.68","2.70","2.72"};
+    internal static readonly string[] BrakeMps={"8.5","12.0","15.4","17.0","18.0","18.5","19.0","19.2","19.4","19.6","19.8","20.0"};
+    internal string PrototypeValue(bool corner){
+        bool imsa=string.Equals(trackKey,"rt_daytona-layout_imsa_2026",StringComparison.OrdinalIgnoreCase);
+        int ix=this[corner?"CornerG":"BrakeMps"];
+        if(ix>0)return (corner?CornerG:BrakeMps)[ix-1];
+        return corner?(imsa?"2.55":"1.75"):(imsa?"19.4":"15.4");
+    }
     public static readonly Option[] schema={
         new Option(0,"Skill","驾驶强度",86,0,100,"%"),new Option(0,"Aggression","进攻性",60,0,100,"%"),
         new Option(0,"SkillVar","强度浮动",0,0,100,"%"),new Option(0,"AggVar","进攻性浮动",0,0,100,"%"),
         new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速"),
         new Option(0,"Fidelity","物理计算精度",1,"节省资源|均衡|高精度"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
+        new Option(0,"Attack","AI 超车策略",1,"原版策略|积极争位 · 安全避让"),
+        new Option(0,"CornerG","LMP2 过弯抓地",0,"自动|"+string.Join("|",CornerG.Select(x=>x+" g"))),
+        new Option(0,"BrakeMps","LMP2 制动减速度",0,"自动|"+string.Join("|",BrakeMps.Select(x=>x+" m/s²"))),
         new Option(2,"Weather","天气",0,"晴朗|少云|晴间多云|多云|阴天|薄雾|浓雾|霾|大风|毛毛雨  ·  RainFX|小雨  ·  RainFX|中雨  ·  RainFX|大雨  ·  RainFX|雷雨  ·  RainFX"),
         new Option(2,"Mult","时间流速",0,"固定时间|正常  ×1|×2|×5|×10|×15|×30|×60"),
         new Option(2,"Hour","起始小时",14,0,23,"时"),new Option(2,"Minute","起始分钟",0,0,59,"分"),
         new Option(2,"Air","气温",22,0,45,"°C"),new Option(2,"Road","路面温度",28,0,65,"°C"),
         new Option(2,"Wind","风速",0,0,55,"km/h"),new Option(2,"Dir","风向",0,0,359,"°"),
+        new Option(2,"Zone","赛道时区",0,string.Join("|",TrackClock.Choices)),
+        new Option(2,"Season","比赛日期 · 当地",0,"6 月 21 日 · 原预设|1 月 15 日|2 月 15 日|3 月 15 日|4 月 15 日|5 月 15 日|6 月 15 日|7 月 15 日|8 月 15 日|9 月 15 日|10 月 15 日|11 月 15 日|12 月 15 日"),
         new Option(3,"Practice","练习 · 0 关闭",0,0,120,"分"),new Option(3,"Qualify","排位 · 0 关闭",0,0,120,"分"),
         new Option(3,"Laps","正赛圈数",5,1,150,"圈"),new Option(3,"Wait","发车倒计时",30,20,180,"秒"),
         new Option(3,"Grace","完赛宽限",150,30,1200,"秒"),new Option(3,"Result","成绩页停留",30,5,180,"秒"),
         new Option(3,"Order","正赛发车顺位",0,"手动指定|按上一节最佳圈"),new Option(3,"Reverse","加赛",0,"常规循环|每轮加赛 · 按最佳圈逆序"),
+        new Option(3,"Rolling","暖胎圈 · 房主",0,"关闭 · 静止发车|开启 1 圈 · 滚动发车"),
+        new Option(3,"Pace","暖胎圈巡航速度",105,50,160,"km/h"),
         new Option(4,"Grip","初始抓地力",100,75,100,"%"),new Option(4,"Gain","抓地提升 1% 所需圈数",10,1,1000,"圈"),
         new Option(4,"Transfer","场次间抓地继承",80,0,100,"%"),new Option(4,"TyresOut","允许出界轮数",2,0,4,"轮"),
         new Option(4,"Fuel","燃油消耗",0,0,300,"%"),new Option(4,"Wear","轮胎磨损",114,0,300,"%"),
@@ -241,6 +259,8 @@ public partial class RaceSettings {
         var s=new JavaScriptSerializer().Deserialize<RaceSettings>(data);
         if(s==null)throw new InvalidDataException("预设无效。");
         if(s.values!=null&&s.values.ContainsKey("Order")&&s.values["Order"]==2)s.values["Order"]=1;
+        if(s.values!=null)foreach(var opt in schema.Where(o=>o.key=="Zone"||o.key=="Season"||o.key=="Rolling"||o.key=="Pace"||o.key=="Attack"||o.key=="CornerG"||o.key=="BrakeMps"))
+            if(!s.values.ContainsKey(opt.key))s.values[opt.key]=opt.def;
         // A missing aiCount in a previous release means the default grid of 15 AI.
         s.strength=UpgradeRows(s.strength);s.aggression=UpgradeRows(s.aggression);
         if(s.aiCount>MaxAI&&s.aiCount<=22){s.aiCount=MaxAI;s.FitSlots();}
@@ -277,6 +297,7 @@ public partial class RaceSettings {
         if(re.Matches(str).Count!=1)throw new InvalidDataException("模板字段有误 "+key);
         return re.Replace(str,m=>m.Groups[1].Value+val.ToString());
     }
+    [ScriptIgnore] public int ServerLaps {get{return this["Laps"]+this["Rolling"];}}
     public void Apply(string id,long owner=0,long[] owners=null,Action<string> progress=null){
         ForRoom(id);Validate();
         if(!ids.Contains(id)&&GroupStore.Find(id)==null)throw new InvalidDataException("未知比赛");
@@ -319,9 +340,11 @@ public partial class RaceSettings {
         int hz=new[]{20,30,60}[this["Hz"]];
         int seconds=this["Hour"]*3600+this["Minute"]*60;
         int mult=new[]{0,1,2,5,10,15,30,60}[this["Mult"]];
-        string gfx="3_clear_type="+weatherId[this["Weather"]]+"_start=1782000000_time="+seconds+"_mult="+mult;
+        if(ServerLaps>150)throw new InvalidDataException("滚动发车另加 1 圈暖胎，正赛最多可设 149 圈。");
+        long date=this["Season"]==0?1782000000L:(new DateTime(2026,this["Season"],15)-new DateTime(1970,1,1)).Ticks/TimeSpan.TicksPerSecond;
+        string gfx="3_clear_type="+weatherId[this["Weather"]]+"_start="+date+"_time="+seconds+"_mult="+mult;
         var dict=new Dictionary<string,object>{
-            {"LAPS",this["Laps"]},{"WAIT_TIME",this["Wait"]},{"RACE_OVER_TIME",this["Grace"]},{"RESULT_SCREEN_TIME",this["Result"]},
+            {"LAPS",ServerLaps},{"WAIT_TIME",this["Wait"]},{"RACE_OVER_TIME",this["Grace"]},{"RESULT_SCREEN_TIME",this["Result"]},
             {"MAX_CLIENTS",Total},{"REVERSED_GRID_RACE_POSITIONS",this["Reverse"]*Total},{"CLIENT_SEND_INTERVAL_HZ",hz},
             {"GRAPHICS",gfx},{"SUN_ANGLE",(int)Math.Round((seconds/3600.0-13)*16)},{"TIME_OF_DAY_MULT",mult},
             {"BASE_TEMPERATURE_AMBIENT",this["Air"]},{"BASE_TEMPERATURE_ROAD",this["Road"]-this["Air"]},
@@ -335,7 +358,7 @@ public partial class RaceSettings {
         string sessions="";
         if(this["Practice"]>0)sessions+="[PRACTICE]\r\nNAME=Practice\r\nTIME="+this["Practice"]+"\r\nIS_OPEN=1\r\nINFINITE=0\r\n\r\n";
         if(this["Qualify"]>0)sessions+="[QUALIFY]\r\nNAME=Qualifying\r\nTIME="+this["Qualify"]+"\r\nIS_OPEN=1\r\n\r\n";
-        ini=ini.Replace("NAME=5-lap race","NAME="+this["Laps"]+"-lap race").Replace("[RACE]",sessions+"[RACE]");
+        ini=ini.Replace("NAME=5-lap race","NAME="+ServerLaps+"-lap race").Replace("[RACE]",sessions+"[RACE]");
         yml=Set(yml,"RequiredRacePlayers",humanCount,true);
         yml=Set(yml,"EnableAi",aiCount>0?"true":"false",true);
         yml=yml.Replace("  Race:", "  Race:\r\n    FullSpeedOnStraights: "+(this["Straight"]==1?"true":"false"));
@@ -350,6 +373,8 @@ public partial class RaceSettings {
         yml="EnablePlugins: ["+(this["Practice"]==0&&this["Qualify"]==0?"NJDirectRace, ":"")+(this["Order"]==0?"NJFixedGrid, ":"")+"NJLiveControl]\r\n"+yml;
         if(this["Order"]==0&&this["Reverse"]==1)throw new InvalidDataException("倒序加赛请先将发车顺位改为按上一节最佳圈。");
         Course.Prepare(id,dir,aiCount,ref ini,ref yml,humanCount,uniqueModels,progress);
+        TrackClock.Configure(Course,this["Zone"],ref yml);
+        FormationInstall.Configure(this,ref yml);
         var utf=new UTF8Encoding(false);
         File.WriteAllText(Path.Combine(dir,"welcome.txt"),"Assetto Corsa Multiplayer AI | "+humanCount+" drivers + "+aiCount+" race bots. Wait for all drivers. Source + build: https://github.com/preseznik/ACServerBots/tree/race-control-v0.1.32\r\n",utf);
         File.WriteAllText(Path.Combine(dir,"server_cfg.ini"),ini,utf);
@@ -432,4 +457,3 @@ public static class ProfileSync {
         }catch{}
     }
 }
-

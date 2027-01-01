@@ -51,8 +51,8 @@ public static class ModCatalog {
             badgeCache.Clear();
             try{
                 string cd=CacheDir();
-                if(File.Exists(Path.Combine(cd,"cars-v66.bin")))File.Delete(Path.Combine(cd,"cars-v66.bin"));
-                if(File.Exists(Path.Combine(cd,"tracks-v66.bin")))File.Delete(Path.Combine(cd,"tracks-v66.bin"));
+                if(File.Exists(Path.Combine(cd,"cars-v67.bin")))File.Delete(Path.Combine(cd,"cars-v67.bin"));
+                if(File.Exists(Path.Combine(cd,"tracks-v67.bin")))File.Delete(Path.Combine(cd,"tracks-v67.bin"));
             }catch{}
         }
         TrackData.Reload();
@@ -67,7 +67,28 @@ public static class ModCatalog {
             var di=new DirectoryInfo(root);
             h^=(ulong)di.LastWriteTimeUtc.Ticks;h*=1099511628211UL;
             var list=new List<Tuple<string,long>>(700);
-            foreach(var sub in di.EnumerateDirectories())list.Add(Tuple.Create(sub.Name,sub.LastWriteTimeUtc.Ticks));
+            bool vehicles=di.Name.Equals("cars",StringComparison.OrdinalIgnoreCase);
+            foreach(var sub in di.EnumerateDirectories()){
+                long changed=sub.LastWriteTimeUtc.Ticks;
+                // A CM install can change only a nested file. Retain metadata caching
+                // without relying exclusively on the parent directory timestamp.
+                if(vehicles){
+                    foreach(string child in new[]{@"ui\ui_car.json","data.acd",@"data\car.ini","skins"}){
+                        string p=Path.Combine(sub.FullName,child);
+                        changed=unchecked(changed*31+File.GetLastWriteTimeUtc(p).Ticks);
+                    }
+                }else{
+                    string ui=Path.Combine(sub.FullName,"ui");
+                    if(Directory.Exists(ui)){
+                        foreach(string layout in new[]{ui}.Concat(Directory.GetDirectories(ui).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))){
+                            string loc=layout==ui?sub.FullName:Path.Combine(sub.FullName,Path.GetFileName(layout));
+                            foreach(string p in new[]{Path.Combine(layout,"ui_track.json"),Path.Combine(loc,@"ai\fast_lane.ai"),Path.Combine(loc,@"data\surfaces.ini")})
+                                changed=unchecked(changed*31+File.GetLastWriteTimeUtc(p).Ticks);
+                        }
+                    }
+                }
+                list.Add(Tuple.Create(sub.Name,changed));
+            }
             list.Sort((a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a.Item1,b.Item1));
             h^=(ulong)list.Count;h*=1099511628211UL;
             foreach(var item in list){
@@ -90,11 +111,11 @@ public static class ModCatalog {
     static Dictionary<string,CarMeta> TryReadCarsCache(string ac,ulong fp){
         if(fp==0)return null;
         try{
-            string path=Path.Combine(CacheDir(),"cars-v66.bin");
+            string path=Path.Combine(CacheDir(),"cars-v67.bin");
             if(!File.Exists(path))return null;
             using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
             using(var r=new BinaryReader(fs,Encoding.UTF8)){
-                if(r.ReadString()!="ACMC66C"||r.ReadInt32()!=1)return null;
+                if(r.ReadString()!="ACMC67C"||r.ReadInt32()!=1)return null;
                 if(!string.Equals(r.ReadString(),ac,StringComparison.OrdinalIgnoreCase))return null;
                 if(r.ReadUInt64()!=fp)return null;
                 int count=r.ReadInt32();
@@ -117,11 +138,11 @@ public static class ModCatalog {
         if(fp==0||string.IsNullOrEmpty(ac)||!Directory.Exists(AppFiles.Root))return;
         try{
             string dir=CacheDir();Directory.CreateDirectory(dir);
-            string dst=Path.Combine(dir,"cars-v66.bin");
+            string dst=Path.Combine(dir,"cars-v67.bin");
             string tmp=dst+"."+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp";
             using(var fs=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None))
             using(var w=new BinaryWriter(fs,Encoding.UTF8)){
-                w.Write("ACMC66C");w.Write(1);w.Write(ac);w.Write(fp);w.Write(map.Count);
+                w.Write("ACMC67C");w.Write(1);w.Write(ac);w.Write(fp);w.Write(map.Count);
                 foreach(var cm in map.Values){
                     w.Write(cm.Id??"");w.Write(cm.Name??"");w.Write(cm.Brand??"");w.Write(cm.Country??"");w.Write(cm.CountryCN??"");
                     w.Write(cm.Author??"");w.Write(cm.Group??"");w.Write(cm.Series??"");w.Write(cm.Shift??"");w.Write(cm.Class??"");
@@ -135,11 +156,11 @@ public static class ModCatalog {
     static List<TrackData> TryReadTracksCache(string ac,ulong fp,List<TrackData> builtIn){
         if(fp==0)return null;
         try{
-            string path=Path.Combine(CacheDir(),"tracks-v66.bin");
+            string path=Path.Combine(CacheDir(),"tracks-v67.bin");
             if(!File.Exists(path))return null;
             using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
             using(var r=new BinaryReader(fs,Encoding.UTF8)){
-                if(r.ReadString()!="ACMC66T"||r.ReadInt32()!=1)return null;
+                if(r.ReadString()!="ACMC67T"||r.ReadInt32()!=1)return null;
                 if(!string.Equals(r.ReadString(),ac,StringComparison.OrdinalIgnoreCase))return null;
                 if(r.ReadUInt64()!=fp)return null;
                 int enCount=r.ReadInt32();
@@ -179,11 +200,11 @@ public static class ModCatalog {
         if(fp==0||string.IsNullOrEmpty(ac)||!Directory.Exists(AppFiles.Root))return;
         try{
             string dir=CacheDir();Directory.CreateDirectory(dir);
-            string dst=Path.Combine(dir,"tracks-v66.bin");
+            string dst=Path.Combine(dir,"tracks-v67.bin");
             string tmp=dst+"."+Guid.NewGuid().ToString("N").Substring(0,8)+".tmp";
             using(var fs=new FileStream(tmp,FileMode.Create,FileAccess.Write,FileShare.None))
             using(var w=new BinaryWriter(fs,Encoding.UTF8)){
-                w.Write("ACMC66T");w.Write(1);w.Write(ac);w.Write(fp);
+                w.Write("ACMC67T");w.Write(1);w.Write(ac);w.Write(fp);
                 w.Write(builtIn.Count);
                 foreach(var bt in builtIn){
                     w.Write(bt.Key??"");w.Write(bt.Country??"");w.Write(bt.CountryCN??"");w.Write(bt.City??"");
@@ -613,7 +634,8 @@ public static class ModCatalog {
                         if(File.Exists(singleJson)){
                             var td=BuildModTrack(builtInKeys,dir,folder,"",singleJson,ser);
                             if(td!=null)modBag.Add(td);
-                        }else{
+                        }
+                        {
                             foreach(string sub in Directory.GetDirectories(uiRoot)){
                                 string layout=Path.GetFileName(sub);
                                 if(!ValidFolderId(layout))continue;
@@ -642,7 +664,9 @@ public static class ModCatalog {
         string key=folder+(layout.Length==0?"":"-"+layout);
         if(builtInKeys.Contains(key))return null;
         string dataRoot=layout.Length==0?trackDir:Path.Combine(trackDir,layout);
-        if(!File.Exists(Path.Combine(dataRoot,"data","surfaces.ini")))return null;
+        if(!File.Exists(Path.Combine(dataRoot,"data","surfaces.ini")) &&
+            !File.Exists(Path.Combine(trackDir,"data","surfaces.ini")) &&
+            !File.Exists(Path.Combine(trackDir,TrackGrid.Ini(layout))))return null;
         var ui=ParseJson(uiJson,ser);
         int pits=(int)Math.Round(FirstNumber(Str(ui,"pitboxes"),0));
         if(pits<1)pits=2;
@@ -657,7 +681,7 @@ public static class ModCatalog {
             variant=rawName.Substring(sep+3).Trim();
         }
         string aiFile=Path.Combine(dataRoot,"ai","fast_lane.ai");
-        bool hasAi=File.Exists(aiFile)&&new FileInfo(aiFile).Length>=128;
+        bool hasAi=File.Exists(aiFile)&&new FileInfo(aiFile).Length>=128&&File.Exists(Path.Combine(dataRoot,"data","surfaces.ini"));
         var td=new TrackData{
             Folder=folder,Layout=layout,Name=name,Variant=variant,
             Boxes=pits,Meters=(int)Math.Round(dist),Kind=hasAi?"mod":"solo",LocalMod=true
@@ -827,6 +851,7 @@ public static class ModCatalog {
         if(idleRpm<500||idleRpm>6000)idleRpm=1200;
         double maxRpm=IniVal(engIni,"ENGINE_DATA","LIMITER",8000);
         if(maxRpm<3000||maxRpm>22000)maxRpm=8000;
+        if(idleRpm>=maxRpm-500)idleRpm=Math.Min(1200,maxRpm/3);
         double upRpm=IniVal(drvIni,"AUTO_SHIFTER","UP",maxRpm*0.95);
         if(upRpm<idleRpm+500||upRpm>maxRpm)upRpm=Math.Round(maxRpm*0.95);
 
@@ -846,7 +871,7 @@ public static class ModCatalog {
         }
         double circum=Math.PI*tyreDiam;
         var rpmPerKph=new List<double>();
-        if(ratios.Count>=3){
+        if(ratios.Count>=3&&ratios.Zip(ratios.Skip(1),(a,b)=>a-b).All(gap=>gap>0.0001)){
             gearCount=ratios.Count;
             foreach(double r in ratios){
                 double val=(r*finalRatio)/(circum*0.06);
@@ -871,9 +896,9 @@ public static class ModCatalog {
         bool openWheel=cls.Contains("f1")||cls.Contains("f2")||cls.Contains("f3")||cls.Contains("formula")||cls.Contains("lmp")||cls.Contains("prototype");
         bool raceCar=openWheel||cls.Contains("race")||cls.Contains("gt3")||cls.Contains("gt2")||cls.Contains("gte")||cls.Contains("tcr");
         double lateralG=openWheel?2.6:raceCar?1.65:1.22;
-        double brakeDecel=openWheel?24.0:raceCar?15.8:12.2;
+        double brakeDecel=openWheel?20.0:raceCar?15.8:12.2;
         double brkTorque=IniVal(brkIni,"DATA","MAX_TORQUE",0);
-        if(brkTorque>500)brakeDecel=Math.Round(Math.Max(10.0,Math.Min(32.0,(brkTorque*2.1)/(mass*tyreRadius))),3);
+        if(brkTorque>500)brakeDecel=Math.Round(Math.Max(10.0,Math.Min(20.0,(brkTorque*2.1)/(mass*tyreRadius))),3);
 
         string sourceLabel=ratios.Count>=3?"ui_car.json + car physics":"ui_car.json estimate";
         var sb=new StringBuilder();
@@ -968,13 +993,22 @@ public static class ModCatalog {
         string cacheDir=Path.Combine(engineDir,"physics-cache");
         Directory.CreateDirectory(cacheDir);
         string cached=Path.Combine(cacheDir,hash+".bin");
-        if(!File.Exists(cached)){
+        bool usable=File.Exists(cached);
+        if(usable){
+            try{usable=RacePhysicsCompatibility.Capacity(cached)>=2;}
+            catch(IOException){usable=false;}
+            catch(InvalidDataException){usable=false;}
+            catch(Exception e){if(!(e is ArgumentException||e is OverflowException))throw;usable=false;}
+        }
+        if(!usable){
             if(progress!=null)progress("首次使用新赛道/新车辆，正在自动准备 AI 物理数据…");
             string tmp=cached+"."+Guid.NewGuid().ToString("N").Substring(0,6)+".tmp";
             try{
                 RacePhysicsCompatibility.Prepare(track,sorted,ac,tmp,progress,
                     (input,cars)=>CompilePhysics(track,input,cars,engineDir,cacheDir,tmp));
-                try{File.Move(tmp,cached);}catch(IOException){if(!File.Exists(cached))throw;}
+                if(RacePhysicsCompatibility.Capacity(tmp)<2)throw new InvalidDataException("未生成足够的正赛发车位。");
+                if(File.Exists(cached))File.Replace(tmp,cached,null);
+                else try{File.Move(tmp,cached);}catch(IOException){if(!File.Exists(cached)||RacePhysicsCompatibility.Capacity(cached)<2)throw;}
             }finally{
                 try{if(File.Exists(tmp))File.Delete(tmp);}catch(IOException){}
             }

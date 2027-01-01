@@ -16,7 +16,20 @@ public sealed class TrackData{
     public string Key{get{return Folder+(Layout.Length==0?"":"-"+Layout);}}
     public bool Special{get{return Kind=="solo";}}
     public int HumanLimit{get{return Math.Min(Boxes,RaceSettings.MaxHumans);}}
-    public int AILimit(int humans){return Special?0:Math.Max(0,Math.Min(Boxes-humans,RaceSettings.MaxAI));}
+    string problem;bool inspected;
+    public string AIIssue{get{
+        if(!LocalMod)return Special?"此布局仅支持自由练习":null;
+        if(!inspected){
+            string root=DirectoryOn(Visibility.GameDir());
+            if(!File.Exists(Path.Combine(root,@"data\surfaces.ini")))problem="缺少路面数据，仅可预览";
+            else problem=TrackGrid.RouteIssue(root);
+            if(problem==null&&Folder=="miami_f1"&&Layout==""&&!File.Exists(Path.Combine(root,@"layout_f1_2023\extension\collision2023.kn5")))
+                problem="原布局缺少碰撞模型，请改用已安装的 2025 或 2026 布局";
+            inspected=true;
+        }
+        return problem;
+    }}
+    public int AILimit(int humans){return Special||AIIssue!=null?0:Math.Max(0,Math.Min(Boxes-humans,RaceSettings.MaxAI));}
     public int Limit{get{return AILimit(2);}}
     public string FullName{get{return Name+(Variant==""?"":" · "+Variant);}}
     public string Distance{get{return Meters>0?(Meters/1000.0).ToString("0.###")+" km":"";}}
@@ -73,6 +86,8 @@ public sealed class TrackData{
     }
     public void EnsureValid(string id,int ai,int humans=2){
         if(humans<1||humans>HumanLimit)throw new InvalidDataException(FullName+" 支持 1 到 "+HumanLimit+" 名真人。");
+        if(LocalMod&&AIIssue!=null&&AIIssue.StartsWith("缺少路面数据"))throw new InvalidDataException(FullName+" · "+AIIssue+"。请在 CM 中补全该布局。");
+        if(ai>0&&AIIssue!=null)throw new InvalidDataException(FullName+" · "+AIIssue);
         if(ai<0||ai>AILimit(humans))throw new InvalidDataException(FullName+" 当前最多可选 "+AILimit(humans)+" 辆 AI。");
         if(!LocalMod&&Kind=="mod"&&Key=="ks_silverstone-silverstone_f1_2026"&&id!="silverstone")
             throw new InvalidDataException("银石 2026 模组仅适配 SF26，其他组别请选原厂银石布局。");
@@ -86,6 +101,10 @@ public sealed class TrackData{
             var target=Path.Combine(dir,"race-physics.bin");
             if(uniqueModels!=null&&uniqueModels.Length>0){
                 ModCatalog.EnsurePhysicsAsset(this,uniqueModels,target,progress);
+                if(LocalMod||uniqueModels.Any(m=>!Garage.IsBuiltIn(m))){
+                    int actual=RacePhysicsCompatibility.Capacity(target);
+                    if(humans+ai>actual)throw new InvalidDataException(FullName+" 的正赛只有 "+actual+" 个经过验证的发车位。保留 "+humans+" 名真人时，AI 上限为 "+Math.Max(0,actual-humans)+"。");
+                }
             }else if(File.Exists(Physics)){
                 if(!File.Exists(target)||new FileInfo(target).Length!=new FileInfo(Physics).Length||File.GetLastWriteTimeUtc(target)!=File.GetLastWriteTimeUtc(Physics))
                     File.Copy(Physics,target,true);

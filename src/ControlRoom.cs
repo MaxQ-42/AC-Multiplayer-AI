@@ -48,6 +48,9 @@ static class ControlRoom{
     class Driver{public bool? IsConnected{get;set;}}
     public static void ValidateRoom(RaceSettings s,string id){
         s.ForRoom(id);s.Validate();s.Course.EnsureValid(id,s.aiCount,s.humanCount);
+        if(s["Rolling"]!=0&&(s.Course.Special||s.Course.AIIssue!=null||s.Course.Meters<250||s.Course.Folder=="trento-bondone"))
+            throw new InvalidOperationException("该布局缺少完整的环赛路线或长度，无法滚动发车。请改用静止发车。");
+        if(s.ServerLaps>150)throw new InvalidOperationException("开启滚动发车后另加一圈编队，正赛最多可设 149 圈。");
         if(s["Order"]==0&&s["Reverse"]!=0)throw new Exception("手动发车不支持倒序加赛，请改用常规循环。");
         if(s["Order"]==1&&s["Qualify"]==0&&s["Practice"]==0)throw new Exception("按圈速发车需要先设置练习或排位分钟数。");
         if(id=="silverstone"&&s.humanCount==2&&(s.hostSlot!=1||s.guestSlot!=2))throw new Exception("银石 SF26 是同款车，按进房顺序使用前两个空位。");
@@ -59,11 +62,15 @@ static class ControlRoom{
         var room=Current;
         if(room==null||room.selected!=id)throw new Exception("正在运行其他赛事，请先点「读取当前」。");
         var active=ReadLive();if(active.trackKey!=s.trackKey)throw new Exception("所选赛道和正在运行的房间不同。请先读取当前房间。");
+        if(active["Attack"]!=s["Attack"]||active["CornerG"]!=s["CornerG"]||active["BrakeMps"]!=s["BrakeMps"])
+            throw new InvalidOperationException("AI 超车、抓地和制动设置在换配置重开后生效。");
+        if(active["Rolling"]!=s["Rolling"]||active["Pace"]!=s["Pace"]||active["Zone"]!=s["Zone"]||active["Season"]!=s["Season"])
+            throw new InvalidOperationException("暖胎圈、编队速度、赛道时区和日期需要关闭房间并重新开房。只改天气和时刻可直接应用。");
         var keys=new[]{"Laps","Weather","Hour","Minute","Mult","Air","Road","Wind","Dir"};
         int seconds=s["Hour"]*3600+s["Minute"]*60;
         string nonce=Guid.NewGuid().ToString("N");
         string req=Path.Combine(Engine,"nj-live.req"),resp=Path.Combine(Engine,"nj-live.res");
-        string msg=string.Join("|",new object[]{nonce,s["Laps"],RaceSettings.weatherId[s["Weather"]],seconds,new[]{0,1,2,5,10,15,30,60}[s["Mult"]],s["Air"],s["Road"],s["Wind"],s["Dir"]});
+        string msg=string.Join("|",new object[]{nonce,s.ServerLaps,RaceSettings.weatherId[s["Weather"]],seconds,new[]{0,1,2,5,10,15,30,60}[s["Mult"]],s["Air"],s["Road"],s["Wind"],s["Dir"]});
         string tmp=req+"."+nonce+".tmp";File.WriteAllText(tmp,msg,Encoding.ASCII);
         if(File.Exists(req))File.Replace(tmp,req,null);else File.Move(tmp,req);
         for(int i=0;i<60;i++){
