@@ -173,7 +173,7 @@ partial class Dashboard:Form{
         if(opt.key=="Zone")zoneCaption=caption;
         if(opt.choices!=null){
             var combo=Drop(c,opt.choices,18,dense?32:46,width-36);
-            if(opt.key=="Straight")tooltip.SetToolTip(combo,"实车参考校准戴通纳 2026 赛道上四款 Oreca 07 的高速预判。其他组合按允许跑满极速处理。");
+            if(opt.key=="Straight")tooltip.SetToolTip(combo,"戴通纳 2026 的 Oreca 07 根据坡度和弯道半径预判，直道由动力及阻力决定，不套用个人尾流圈速度。其他组合按允许跑满极速处理。");
             if(opt.key=="Rolling")tooltip.SetToolTip(combo,"按当前布局计时门定位，最后赛段或第 2、3 赛段起步。收队后双列交错。短暖胎需 AI 和支持定位的 CSP，默认末段 60 km/h，不占正赛圈数。后视镜下方显示五灯，右侧提示车道。左键拖动各自调整，双击复位。暖胎圈中右键点跟车条可预览灯位。");
             if(opt.key=="Attack")tooltip.SetToolTip(combo,"增强争位依然检查赛道边界和安全通道。AI 并排时适度收油让出空间，暖胎圈暂停。");
             if(opt.key=="CornerG"||opt.key=="BrakeMps")tooltip.SetToolTip(combo,"仅作用于四款 Oreca 07 的 AI。自动按赛道选择，手动值随组别保存，换配置重开生效。");

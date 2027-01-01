@@ -14,8 +14,156 @@ internal static class RacePhysicsCompatibility {
     static string Digest(Stream stream){
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
     }
+    // The verified IMSA line reports the inside width in the slot opposite
+    // the server's positive lateral axis. Swap widths on the server copy only.
+    const string DaytonaHash="5D6D38F80AC08A85D55FFAF38C920DC2CCB03039BDFED2CC293BDED615FEA898";
+    const string CorrectedHash="6E49C1F1D12F2A4F29475CA5AB3AB537790AE0A62051FC5D6DFE14E8F1337F04";
+    internal static bool Banked(TrackData t,string file){
+        if(t.Folder!="rt_daytona"||t.Layout!="layout_imsa_2026"||!File.Exists(file))return false;
+        using(var stream=File.OpenRead(file))return Digest(stream)==DaytonaHash;
+    }
+    // Keep the outer edge fixed while moving the local racing line away
+    // from kerbs and the apron seam. Measured in metres along this AI file.
+    // Both slope and curvature match at the ends of each transition.
+    static double Shoulder(double at,double centre,double span,double height){
+        double k=(at-centre)/span,p=Math.Max(0,1-k*k);
+        return height*p*p*p;
+    }
+    static void Store(byte[] buf,int p,double n){
+        Array.Copy(BitConverter.GetBytes((float)n),0,buf,p,4);
+    }
+    static void Route(byte[] line,int count){
+        byte[] raw=(byte[])line.Clone();
+        for(int i=0;i<count;i++){
+            int j=16+20*i,ew=20+count*20+i*72;
+            double at=BitConverter.ToSingle(raw,j+12);
+            double bias=Shoulder(at,693,48,-.52)+Shoulder(at,1090,62,-1.08)
+                +Shoulder(at,1751,67,1.40)+Shoulder(at,2977,160,-.96)
+                +Shoulder(at,3863,46,.67)+Shoulder(at,3907,44,-.55);
+            if(bias!=0){
+                double dx=(double)BitConverter.ToSingle(raw,j+20)-BitConverter.ToSingle(raw,j-20);
+                double dz=(double)BitConverter.ToSingle(raw,j+28)-BitConverter.ToSingle(raw,j-12);
+                double d=Math.Sqrt(dx*dx+dz*dz);
+                double nx=BitConverter.ToSingle(raw,ew+36),ny=BitConverter.ToSingle(raw,ew+40),nz=BitConverter.ToSingle(raw,ew+44);
+                double rise=-(dz*nx-dx*nz)*bias/d/Math.Max(ny,.5);
+                Store(line,j,BitConverter.ToSingle(raw,j)+dz/d*bias);
+                Store(line,j+4,BitConverter.ToSingle(raw,j+4)+rise);
+                Store(line,j+8,BitConverter.ToSingle(raw,j+8)-dx/d*bias);
+            }
+            Store(line,ew+20,BitConverter.ToSingle(raw,ew+24)+bias);
+            Store(line,ew+24,BitConverter.ToSingle(raw,ew+20)-bias);
+        }
+    }
+    internal static bool WriteServerLine(TrackData t,string src,string dst){
+        if(!Banked(t,src))return false;
+        if(File.Exists(dst))using(var stream=File.OpenRead(dst))if(Digest(stream)==CorrectedHash)return true;
+        byte[] line=File.ReadAllBytes(src);
+        int count=BitConverter.ToInt32(line,4);
+        if(count!=3600||BitConverter.ToInt32(line,16+count*20)!=count)throw new InvalidDataException("赛道 AI 边界无效。");
+        Route(line,count);
+        using(var stream=new MemoryStream(line))if(Digest(stream)!=CorrectedHash)throw new InvalidDataException("服务器赛道路径校验失败。");
+        Directory.CreateDirectory(Path.GetDirectoryName(dst));
+        string temp=dst+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllBytes(temp,line);
+            if(File.Exists(dst))File.Replace(temp,dst,null);else File.Move(temp,dst);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+        return true;
+    }
+
+    // The stock builder can select a flat cross-section between opposite
+    // edges, discarding wall meshes. Rebuild only the validated Daytona
+    // cache from the installed physical ROAD / KERB / WALL meshes.
+    sealed class Road {
+        readonly TrackGrid.Point[] line,normal;
+        readonly Dictionary<long,List<int>> cells=new Dictionary<long,List<int>>();
+        static long Key(int x,int z){return ((long)x<<32)|(long)(uint)z;}
+        static int Cell(float n){return (int)Math.Floor(n/5);}
+        static TrackGrid.Point Read(BinaryReader r){return new TrackGrid.Point(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());}
+        static void Write(BinaryWriter w,TrackGrid.Point p){w.Write(p.X);w.Write(p.Y);w.Write(p.Z);}
+        readonly float[] left,right;
+        readonly List<TrackGrid.Face> surface=new List<TrackGrid.Face>(),barrier=new List<TrackGrid.Face>();
+        public Road(BinaryReader r){
+            int count=r.ReadInt32();
+            if(count!=3600)throw new InvalidDataException("戴通纳 AI 路线已更改。");
+            line=new TrackGrid.Point[count];normal=new TrackGrid.Point[count];left=new float[count];right=new float[count];
+            for(int i=0;i<count;i++){
+                line[i]=Read(r);right[i]=r.ReadSingle();left[i]=r.ReadSingle();normal[i]=Read(r);
+                int x=Cell(line[i].X),z=Cell(line[i].Z);
+                for(int j=x-4;j<=x+4;j++)for(int k=z-4;k<=z+4;k++){
+                    long key=Key(j,k);List<int> ids;
+                    if(!cells.TryGetValue(key,out ids))cells[key]=ids=new List<int>();
+                    ids.Add(i);
+                }
+            }
+        }
+        public void Build(string folder,string layout){
+            var error=Enumerable.Repeat(double.MaxValue,line.Length).ToArray();
+            var height=new double[line.Length];
+            foreach(var tri in TrackGrid.Collision(folder,layout)){
+                var a=tri.A;var b=tri.B;var c=tri.C;
+                float x=(a.X+b.X+c.X)/3,y=(a.Y+b.Y+c.Y)/3,z=(a.Z+b.Z+c.Z)/3;
+                if(!(Math.Abs(x)<100000&&Math.Abs(y)<100000&&Math.Abs(z)<100000))continue;
+                List<int> ids;if(!cells.TryGetValue(Key(Cell(x),Cell(z)),out ids))continue;
+                double ux=b.X-a.X,uy=b.Y-a.Y,uz=b.Z-a.Z,vx=c.X-a.X,vy=c.Y-a.Y,vz=c.Z-a.Z;
+                double nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx,len=Math.Sqrt(nx*nx+ny*ny+nz*nz);
+                if(!(len>.0001))continue;
+                if(tri.Wall?Math.Abs(ny)>.24*len:Math.Abs(ny)<.72*len)continue;
+                double best=19*19;int nearest=-1;
+                foreach(int i in ids){
+                    double dx=line[i].X-x,dz=line[i].Z-z,d=dx*dx+dz*dz;
+                    if(d<best){best=d;nearest=i;}
+                    if(tri.Wall)continue;
+                    dx=line[i].X-a.X;dz=line[i].Z-a.Z;
+                    double s=(dz*vx-dx*vz)/ny,t=(dx*uz-dz*ux)/ny;
+                    if(s<-.00001||t<-.00001||s+t>1.00001)continue;
+                    double h=a.Y+s*uy+t*vy,e=Math.Abs(line[i].Y-h);
+                    if(e<error[i]){height[i]=h;error[i]=e;}
+                }
+                if(nearest<0)continue;
+                var pos=line[nearest];var up=normal[nearest];
+                double refY=pos.Y-((x-pos.X)*up.X+(z-pos.Z)*up.Z)/Math.Max(.2f,up.Y);
+                if(tri.Wall){
+                    if(y-refY>=-.5&&y-refY<=3)barrier.Add(tri);
+                }else if(Math.Abs(y-refY)<.55){
+                    surface.Add(ny>0?tri:new TrackGrid.Face(a,c,b,false));
+                }
+            }
+            if(surface.Count<5000||barrier.Count<20||error.Any(v=>v>.55))
+                throw new InvalidDataException("戴通纳赛道路面、护墙与当前 AI 线路不符，请检查赛道模型完整性。");
+            for(int i=0;i<line.Length;i++)line[i].Y=(float)height[i];
+        }
+        public void Save(BinaryWriter w){
+            w.Write(line.Length);
+            for(int i=0;i<line.Length;i++){Write(w,line[i]);w.Write(left[i]);w.Write(right[i]);Write(w,normal[i]);}
+            foreach(var faces in new[]{surface,barrier}){
+                w.Write(faces.Count);
+                foreach(var f in faces){Write(w,f.A);Write(w,f.B);Write(w,f.C);}
+            }
+        }
+    }
+    static void CorrectRoad(string file,string folder,string layout){
+        using(var codec=new Codec())using(var src=codec.Read(file,false)){
+            var table=new Table(src);
+            src.Position=12;
+            using(var r=new BinaryReader(src,Encoding.UTF8,true))using(var output=new MemoryStream())
+            using(var w=new BinaryWriter(output,Encoding.UTF8,true)){
+                int n=r.ReadInt32();int route=16+n*28;src.Position=route;
+                var road=new Road(r);road.Build(folder,layout);
+                w.Write(src.GetBuffer(),0,route);road.Save(w);
+                w.Write(src.GetBuffer(),table.Prefix,(int)src.Length-table.Prefix);
+                w.Flush();codec.Write(file,output);
+                using(var check=codec.Read(file,false)){
+                    var done=new Table(check);
+                    if(!table.Cars.All(entry=>done.Cars.ContainsKey(entry.Key)&&done.Cars[entry.Key].SequenceEqual(entry.Value)))
+                        throw new InvalidDataException("车辆记录一致性检查失败。");
+                }
+            }
+        }
+    }
     internal static string Revision(TrackData track,string folder){
         var stamp=new StringBuilder("|grid-v3");
+        if(Banked(track,Path.Combine(folder,track.Layout,@"ai\fast_lane.ai")))stamp.Append("|imsa-road-v1");
         try{
             foreach(string name in TrackGrid.Files(folder,track.Layout)){
                 var f=new FileInfo(Path.Combine(folder,name));
@@ -134,6 +282,10 @@ internal static class RacePhysicsCompatibility {
         if(known.Count!=0){
             if(report!=null)report("正在匹配已校验的 LMP2 车辆碰撞和车轮数据…");
             AddCars(temp,models,known);
+        }
+        if(Banked(t,Path.Combine(t.DirectoryOn(ac),"ai","fast_lane.ai"))){
+            if(report!=null)report("正在核对戴通纳倾斜路面和护墙…");
+            CorrectRoad(temp,Path.Combine(ac,"content","tracks",t.Folder),t.Layout);
         }
     }
 

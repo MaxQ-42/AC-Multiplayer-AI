@@ -113,7 +113,7 @@ public partial class RaceSettings {
     public static readonly Option[] schema={
         new Option(0,"Skill","驾驶强度",86,0,100,"%"),new Option(0,"Aggression","进攻性",60,0,100,"%"),
         new Option(0,"SkillVar","强度浮动",0,0,100,"%"),new Option(0,"AggVar","进攻性浮动",0,0,100,"%"),
-        new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速|实车参考 · 戴通纳 Oreca 07"),
+        new Option(0,"SpeedVar","配速下浮",0,0,15,"%"),new Option(0,"Straight","直线速度",0,"随强度调整|允许跑满极速|自然加速 · 戴通纳 Oreca 07"),
         new Option(0,"Fidelity","物理计算精度",1,"节省资源|均衡|高精度"),new Option(0,"Hz","同步频率",2,"20 Hz|30 Hz|60 Hz"),
         new Option(0,"Attack","AI 超车策略",1,"原版策略|积极争位 · 安全避让"),
         new Option(0,"CornerG","LMP2 过弯抓地",0,"自动|"+string.Join("|",CornerG.Select(x=>x+" g"))),

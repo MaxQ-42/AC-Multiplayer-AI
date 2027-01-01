@@ -38,9 +38,20 @@ public sealed class FormationModule : AssettoServerModule {
 // rigid-body origin, wheel colliders, tyre forces and human packets are untouched.
 public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBotPhysicsWorld? physics=null):IHostedService {
     readonly List<AiState> active=new(40);
+    delegate bool Probe(Vector3 point,out float height,out Vector3 normal,bool physicalOnly);
+    Probe? sample;
     bool announced;
     public Task StartAsync(CancellationToken token){
-        if(physics!=null)server.Update+=Output;
+        if(physics!=null){
+            if(Banking.MatchesCourse()){
+                try{
+                    var m=typeof(RaceBotPhysicsWorld).GetMethod("TryGetTrackSurface",
+                        System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+                    sample=m?.CreateDelegate<Probe>(physics);
+                }catch(Exception ex){Log.Warning(ex,"[AIView] four-wheel road sample unavailable");}
+            }
+            server.Update+=Output;
+        }
         return Task.CompletedTask;
     }
     public Task StopAsync(CancellationToken token){server.Update-=Output;return Task.CompletedTask;}
@@ -50,6 +61,36 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBot
         return (byte)(100+Math.Clamp((int)MathF.Round(code)*Math.Sign(linear),-99,99));
     }
     public static float Drop(float speed)=>.008f+.022f*Math.Clamp(speed*speed/(85f*85f),0,1);
+    // Trim excessive network roll on banking. Retain normal body lean.
+    // Sample both axles, skip kerbs, discontinuities and loss of support.
+    // Always derive roll from the raw orientation, never a previous packet.
+    void SeatOnBank(AiState ai,RaceBotPhysicsState state){
+        var read=sample;
+        if(read==null)return;
+        var q=state.Orientation;
+        Vector3 across=Vector3.Transform(Vector3.UnitX,q);
+        if(MathF.Abs(across.Y)<.14f)return;
+        Vector3 fwd=Vector3.Transform(Vector3.UnitZ,q);
+        Vector3 centre=ai.Status.Position;
+        float slope=0,weight=0;
+        for(int axle=0;axle<2;axle++){
+            Vector3 hub=centre+fwd*(axle==0?1.375f:-1.625f);
+            var l=hub+across*.78f;var r=hub-across*.78f;
+            if(!read(l,out var a,out var n,true)||!read(r,out var b,out var m,true)
+               ||n.Y<.78f||m.Y<.78f||Vector3.Dot(n,m)<.985f
+               ||l.Y-a is <.10f or >.46f||r.Y-b is <.10f or >.46f)return;
+            float angle=MathF.Atan2(a-b,1.56f*MathF.Sqrt(Math.Max(0,1-across.Y*across.Y)));
+            if(axle>0&&MathF.Abs(angle-slope)>.052f)return;
+            slope+=angle;
+            weight+=1;
+        }
+        float delta=slope/weight-MathF.Asin(Math.Clamp(across.Y,-1,1));
+        float k=Math.Clamp((Math.Abs(across.Y)-.14f)*5,0,1);
+        if(!float.IsFinite(delta)||MathF.Abs(delta)>.14f)return;
+        float correction=k*(delta-Math.Clamp(delta,-.008f,.008f));
+        float roll=MathF.Atan2(2*(q.W*q.Z+q.X*q.Y),1-2*(q.X*q.X+q.Z*q.Z));
+        var rot=ai.Status.Rotation;rot.Z=-roll-correction;ai.Status.Rotation=rot;
+    }
     void Output(ACServer s,EventArgs e){
         try{
             active.Clear();
@@ -64,6 +105,7 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,RaceBot
                 // Derive every sample from the unmodified physics output, even
                 // on repeated sends of a single frozen or reconnected frame.
                 if(oreca)ai.Status.Position=state.ProtocolPosition-Vector3.Transform(Vector3.UnitY*Drop(v),state.Orientation);
+                if(oreca)SeatOnBank(ai,state);
                 float radius=oreca?.355f:car.TyreDiameterMeters*.5f;
                 if(radius<.15f||radius>.8f||!float.IsFinite(radius))continue;
                 float steer=Math.Clamp(state.SteeringAngleRadians,-.58f,.58f);
@@ -316,6 +358,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
         mode=int.Parse(fields[5],CultureInfo.InvariantCulture);roll=int.Parse(fields[6],CultureInfo.InvariantCulture);
         pack=int.Parse(fields[7],CultureInfo.InvariantCulture);line=int.Parse(fields[8],CultureInfo.InvariantCulture);
         zone=int.Parse(fields[9],CultureInfo.InvariantCulture);
+        bankRoute=Banking.MatchesCourse();
         daytona=fields[0]=="rt_daytona"&&fields[11]=="layout_imsa_2026";
         pacer=NewPacer();pacer.Short=shortMode;pacer.PairedGrid=shortMode&&meters*(1-startFraction)<=Math.Min(1250,meters*.26)&&(!daytona||startFraction>=.729f);lastStage=-1;
         _=initial.Method;
@@ -363,13 +406,13 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             pole=Math.Sign(d);return;
         }
     }
-    static void Arrange(AiState ai,int side,double align){
+    void Arrange(AiState ai,int side,double align){
         if(align<=0||ai.IsOvertaking||ai.CurrentSpeed<3)return;
         var spline=(AssettoServer.Server.Ai.Splines.AiSpline)splineField.GetValue(ai)!;
         ref readonly var point=ref spline.Points[ai.CurrentSplinePointId];
         float l=point.SideLeft,r=point.SideRight,width=l+r;
         if(!float.IsFinite(width)||l<0||r<0||width<6.6f)return;
-        float spread=Math.Clamp(width*.24f,1.6f,2.55f);
+        float spread=bankRoute?Math.Clamp(width*.2f,1.6f,2.1f):Math.Clamp(width*.24f,1.6f,2.55f);
         float aim=Math.Clamp((r-l)*.5f+side*spread,1.55f-l,r-1.55f)*(float)align;
         float prev=(float)lane.GetValue(ai)!;
         float goal=prev+Math.Clamp(aim-prev,-.115f,.115f);
@@ -379,7 +422,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
     // Short rolling start. Plan the entire grid before moving a single car.
     // Only issue the game's native grid packet during the stationary countdown.
     sealed record Place(int Point,RaceGridPose Pose,Vector3 Forward,AiState? Bot);
-    bool shortMode,shortReady;
+    bool shortMode,shortReady,bankRoute;
     int sector;float startFraction;
     Place[]? plan;
     long retry;
@@ -421,7 +464,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
             float w=p.SideLeft+p.SideRight;
             if(!float.IsFinite(w)||w<(early?3.6f:6.6f)||p.SideLeft<0||p.SideRight<0)throw new InvalidDataException("Narrow grid");
             float shift=early?Math.Clamp(0,1.45f-p.SideLeft,p.SideRight-1.45f):
-                (p.SideRight-p.SideLeft)*.5f+Side(i)*Math.Clamp(w*.24f,1.6f,2.55f);
+                (p.SideRight-p.SideLeft)*.5f+Side(i)*(bankRoute?Math.Clamp(w*.2f,1.6f,2.1f):Math.Clamp(w*.24f,1.6f,2.55f));
             var pos=p.Position+heading*(wanted-layout.DistanceFromStart(id,0,point))+across*shift;
             object[] hit={pos,0f,Vector3.Zero,true};
             if(!(bool)ground.Invoke(physics,hit)!||!float.IsFinite(pos.LengthSquared()))throw new InvalidDataException("No drivable surface");
@@ -479,7 +522,16 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                         !(Vector3.Distance(c.Status.Position,plan[i].Pose.Position)<4))return false;
                 }else if(!c.AiControlled||!plan[i].Bot!.Initialized)return false;
             }
-            foreach(var spot in plan)spot.Bot?.Teleport(spot.Point,spot.Pose);
+            foreach(var spot in plan){
+                if(spot.Bot is not {} bot)continue;
+                bot.Teleport(spot.Point,spot.Pose);
+                // These single-file cars start directly on the racing line, not
+                // in straight grid boxes. Follow the bend from the first metre.
+                if(bankRoute&&!pacer.PairedGrid){
+                    typeof(AiState).GetField("_gridPathBlendStarted",Private)?.SetValue(bot,true);
+                    typeof(AiState).GetField("_gridPathBlend",Private)?.SetValue(bot,1f);
+                }
+            }
             Array.Clear(seen);shortReady=true;
             Log.Information("[Formation] verified sector {Sector} start, {Count} cars from point {Point}",sector,plan.Length,plan[0].Point);
             manager.BroadcastChat("Sector formation: follow the HUD. Form two files in the last zone.");
@@ -641,7 +693,7 @@ public sealed class Formation(ACServer server,EntryCarManager manager,SessionMan
                 double progress=pacer.Released?1:Math.Clamp(pacer.Progress,0,1);
                 if(pacer.Released&&now-greenAt>5500)continue;
                 try{driver.SendPacket(new Notice{
-                    Sector=(byte)(shortMode?sector:0),Lane=align>.05?(byte)(Side(i)<0?1:2):(byte)0,
+                    Sector=(byte)(shortMode?sector:0),Lane=align>.05?(byte)(Side(i)>0?1:2):(byte)0,
                     Stage=pacer.Stage,Spacing=(byte)Math.Min(255,Math.Round((paired?pacer.Interval(align)*2:pacer.Spacing)*10)),Crossed=(byte)(released?1:0),
                     Grid=gridId,Remaining=(uint)Math.Ceiling((1-progress)*meters),Progress=(byte)Math.Floor(progress*100),
                     Gap=gap,Ahead=(byte)(prior+1),Phase=(byte)phase,Pace=(byte)Math.Round(pacer.Pace),
@@ -929,18 +981,22 @@ end
 // braking preview on the matching layout. Never change power, grip, velocity,
 // spline geometry, obstacle checks or the entry to the chicane.
 public sealed class Banking(ACServer server,EntryCarManager manager,SessionManager sessions):IHostedService {
-    const string Fingerprint="5D6D38F80AC08A85D55FFAF38C920DC2CCB03039BDFED2CC293BDED615FEA898";
+    internal static bool MatchesCourse(){
+        try{
+            var fields=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|');
+            if(fields.Length!=12||fields[0]!="rt_daytona"||fields[11]!="layout_imsa_2026")return false;
+            using var stream=File.OpenRead(Path.Combine(AppContext.BaseDirectory,"content","tracks","rt_daytona","layout_imsa_2026","ai","fast_lane.ai"));
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream))==Fingerprint;
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
+    const string Fingerprint="6E49C1F1D12F2A4F29475CA5AB3AB537790AE0A62051FC5D6DFE14E8F1337F04";
     const System.Reflection.BindingFlags Flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
     readonly Dictionary<AiState,RaceSplineLayout> originals=new();
-    static readonly Action<AiState,float> limit=typeof(AiState).GetProperty("TargetSpeed")!
-        .GetSetMethod(true)!.CreateDelegate<Action<AiState,float>>();
     readonly Dictionary<float,RaceSplineLayout> plans=new();
     long next;
     public Task StartAsync(CancellationToken ct){
         try{
-            var file=Path.Combine(AppContext.BaseDirectory,"content","tracks","rt_daytona","layout_imsa_2026","ai","fast_lane.ai");
-            using var stream=File.OpenRead(file);
-            if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream))==Fingerprint)
+            if(MatchesCourse())
                 server.Update+=Update;
             else Log.Warning("[Banking] Original planner: different course line");
         }catch(Exception){Log.Warning("[Banking] Original planner: calibration not available");}
@@ -951,31 +1007,26 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
         originals.Clear();
     }
     public Task StopAsync(CancellationToken ct){server.Update-=Update;Reset();return Task.CompletedTask;}
-    // Sparse landmarks on the verified line (metres). Interpolate by actual
-    // distance: a fixed grip divisor used to slow the banks when a driver
-    // lowered the cornering setting. Keep the native braking envelope.
-    static readonly (float Start,float End,float In,float Out)[] banks={
-        (0,143,315,315),
-        (2650,2960,285,301),(2960,3240,301,311),(3240,3495,311,315),
-        (4410,4670,285,301),(4670,4930,301,312),(4930,5710,312,315)
-    };
-    static float Reference(float at){
-        foreach(var w in banks)
-            if(at>=w.Start&&at<=w.End)
-                return w.In+(w.Out-w.In)*(at-w.Start)/(w.End-w.Start);
-        return 0;
-    }
-    static float Calibrate(float at,float r,float g){
-        float v=Reference(at);
-        if(v>0 && r>=160){
-            float goal=v/3.6f/.95f;
-            return Math.Max(r,goal*goal/(9.81f*Math.Clamp(g,2.16f,2.60f)));
+    // Smooth only the two high-speed oval arcs. No pace samples, speed
+    // targets or top-speed overrides. Re-evaluate lateral demand on a bank
+    // from the centreline chord and the measured road angle. The native
+    // vehicle model handles power, drag and acceleration limits.
+    static float Calibrate(float at,float r,float g,int id,ReadOnlySpan<AssettoServer.Server.Ai.Splines.SplinePoint> points){
+        if((at<145||at>=4350||at is >2640 and <3495)&&r>=160){
+            int count=points.Length;
+            var x=points[(id+count-24)%count].Position;
+            var y=points[id].Position;
+            var z=points[(id+24)%count].Position;
+            var a=new Vector2(y.X-x.X,y.Z-x.Z);
+            var b=new Vector2(z.X-y.X,z.Z-y.Z);
+            float cross=Math.Abs(a.X*b.Y-a.Y*b.X);
+            float measured=a.Length()*b.Length()*(a+b).Length()/Math.Max(.01f,2*cross);
+            float bank=Math.Clamp(Math.Abs(points[id].Camber),0,.56f);
+            float support=1+Math.Min(.118f,MathF.Sin(bank)/Math.Max(1,g)*.5f);
+            if(measured>=160)return Math.Max(r,measured*support);
         }
-        // Allow the user to retain a lower manual grip setting. Back off
-        // excessive corner entry speeds on the two slow infield approaches.
         if(at is >=290 and <=500 or >=760 and <=1110 or >=1570 and <=1850 or >=1970 and <=2210){
-            float limit=Math.Min(1f,2.20f/g);
-            if(r<155)return r*limit;
+            if(r<155)return r*Math.Min(1f,2.20f/g);
         }
         return r;
     }
@@ -990,7 +1041,7 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
         foreach(int id in layout.Route){
             float at=layout.DistanceFromStart(id,0,points);
             float radius=radii.GetValueOrDefault(id,points[id].Radius);
-            float plan=Calibrate(at,radius,state.EntryCar.AiCorneringSpeedFactor);
+            float plan=Calibrate(at,radius,state.EntryCar.AiCorneringSpeedFactor,id,points);
             if(float.IsFinite(plan)&&Math.Abs(plan-radius)>.001f){radii[id]=plan;changes++;}
         }
         Log.Information("[Banking] Daytona 2026 high-speed preview, {Count} points",changes);
@@ -1000,10 +1051,6 @@ public sealed class Banking(ACServer server,EntryCarManager manager,SessionManag
     void Update(ACServer s,EventArgs e){
         long now=sessions.ServerTimeMilliseconds;
         try{
-            // The local Oreca reaches the top gear limit at about 312 km/h.
-            // Cap only the planner request, never add acceleration or set velocity.
-            foreach(var ai in states)
-                if(ai.TargetSpeed>312f/3.6f)limit(ai,312f/3.6f);
             if(now<next)return;
             next=now+350;
             states.Clear();

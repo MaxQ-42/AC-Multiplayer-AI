@@ -962,7 +962,10 @@ public static class ModCatalog {
         string modelsName=track.Layout.Length==0?"models.ini":"models_"+track.Layout+".ini";
         CopyIfChanged(Path.Combine(srcTrack,modelsName),Path.Combine(dstTrack,modelsName));
         CopyIfChanged(Path.Combine(srcRoot,"data","surfaces.ini"),Path.Combine(dstRoot,"data","surfaces.ini"));
-        if(needAi)CopyIfChanged(Path.Combine(srcRoot,"ai","fast_lane.ai"),Path.Combine(dstRoot,"ai","fast_lane.ai"));
+        if(needAi){
+            string src=Path.Combine(srcRoot,"ai","fast_lane.ai"),dst=Path.Combine(dstRoot,"ai","fast_lane.ai");
+            if(!RacePhysicsCompatibility.WriteServerLine(track,src,dst))CopyIfChanged(src,dst);
+        }
     }
 
     public static void EnsurePhysicsAsset(TrackData track,string[] uniqueModels,string targetPath,Action<string> progress){

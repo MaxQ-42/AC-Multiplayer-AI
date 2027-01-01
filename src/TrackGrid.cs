@@ -29,7 +29,52 @@ internal static class TrackGrid {
         r.BaseStream.Position+=n;
     }
     static string Str(BinaryReader r){return Encoding.UTF8.GetString(r.ReadBytes(Count(r,1024*256)));}
-    static void Node(BinaryReader r,int depth,List<Slot> slots,string name,Dictionary<string,double[]> gates,double[] parent){
+    // Reuse the KN5 hierarchy walker for physical meshes on the verified
+    // banked layout. The rest of the catalog still skips vertex payloads.
+    internal struct Point {
+        public float X,Y,Z;
+        public Point(double x,double y,double z){X=(float)x;Y=(float)y;Z=(float)z;}
+    }
+    internal struct Face {
+        public Point A,B,C;
+        public bool Wall;
+        public Face(Point a,Point b,Point c,bool wall){A=a;B=b;C=c;Wall=wall;}
+    }
+    static readonly Regex Physical=new Regex(@"^\d+(?:ROAD|KERB|WALL|BARR)|^WALL",RegexOptions.IgnoreCase);
+    static void Mesh(BinaryReader r,int stride,double[] matrix,bool wall,List<Face> faces){
+        int n=Count(r,65536);var pts=new Point[n];
+        for(int j=0;j<n;j++){
+            double x=r.ReadSingle(),y=r.ReadSingle(),z=r.ReadSingle();Skip(r,stride-12);
+            if(matrix!=null)pts[j]=new Point(x*matrix[0]+y*matrix[4]+z*matrix[8]+matrix[12],
+                x*matrix[1]+y*matrix[5]+z*matrix[9]+matrix[13],
+                x*matrix[2]+y*matrix[6]+z*matrix[10]+matrix[14]);
+            else pts[j]=new Point(x,y,z);
+        }
+        int count=Count(r,6000000);
+        if(count%3!=0||faces.Count+count/3>2400000)throw new InvalidDataException("赛道路面三角形数量无效。");
+        for(int j=0;j<count;j+=3){
+            int a=r.ReadUInt16(),b=r.ReadUInt16(),c=r.ReadUInt16();
+            if(a>=n||b>=n||c>=n)throw new InvalidDataException("赛道路面顶点索引无效。");
+            faces.Add(new Face(pts[a],pts[b],pts[c],wall));
+        }
+    }
+    internal static List<Face> Collision(string folder,string layout){
+        var result=new List<Face>();
+        foreach(string f in Files(folder,layout)){
+            string path=Path.Combine(folder,f);
+            if(!File.Exists(path))continue;
+            var data=new List<Face>();
+            try{Read(path,f,false,null,data);}
+            catch(Exception e){
+                if(!(e is EndOfStreamException||e is InvalidDataException))throw;
+                data.Clear();Read(path,f,true,null,data);
+            }
+            if(result.Count+data.Count>2400000)throw new InvalidDataException("赛道路面数据过多。");
+            result.AddRange(data);
+        }
+        return result;
+    }
+    static void Node(BinaryReader r,int depth,List<Slot> slots,string name,Dictionary<string,double[]> gates,double[] parent,List<Face> faces){
         double[] transform=parent;
         if(depth>256)throw new InvalidDataException("模型层级过深");
         int type=r.ReadInt32();
@@ -39,10 +84,10 @@ internal static class TrackGrid {
         bool active=r.ReadBoolean();
         if(type==1){
             int index;
-            if(gates!=null){
+            if(gates!=null||faces!=null){
                 var matrix=new double[16];for(int k=0;k<16;k++)matrix[k]=r.ReadSingle();
                 transform=Transform(matrix,parent);
-                if(Regex.IsMatch(label,@"^AC_TIME_\d+_[LR]$",RegexOptions.IgnoreCase)&&
+                if(gates!=null&&Regex.IsMatch(label,@"^AC_TIME_\d+_[LR]$",RegexOptions.IgnoreCase)&&
                     transform.All(v=>!double.IsInfinity(v)&&!double.IsNaN(v)))gates[label]=transform;
             }else if((label.StartsWith("AC_START_",StringComparison.OrdinalIgnoreCase)||label.StartsWith("AC_PIT_",StringComparison.OrdinalIgnoreCase))
                 &&int.TryParse(label.Substring(label.LastIndexOf('_')+1),out index)&&index>=0&&index<254){
@@ -57,12 +102,16 @@ internal static class TrackGrid {
         }else if(type==2||type==3){
             Skip(r,3);
             if(type==3)for(int i=Count(r,65536);i>0;i--){Str(r);Skip(r,64);}
-            Skip(r,(long)Count(r)*(type==3?76:44));
-            Skip(r,(long)Count(r)*2+(type==3?16:33));
+            int stride=type==3?76:44;
+            if(faces!=null&&Physical.IsMatch(label)){
+                bool wall=label.IndexOf("wall",StringComparison.OrdinalIgnoreCase)>=0||label.IndexOf("barr",StringComparison.OrdinalIgnoreCase)>=0;
+                Mesh(r,stride,transform,wall,faces);
+            }else{Skip(r,(long)Count(r)*stride);Skip(r,(long)Count(r)*2);}
+            Skip(r,type==3?16:33);
         }else throw new InvalidDataException("未知 KN5 节点");
-        for(int i=0;i<children;i++)Node(r,depth+1,slots,name,gates,transform);
+        for(int i=0;i<children;i++)Node(r,depth+1,slots,name,gates,transform,faces);
     }
-    static List<Slot> Read(string file,string name,bool compact,Dictionary<string,double[]> gates=null){
+    static List<Slot> Read(string file,string name,bool compact,Dictionary<string,double[]> gates=null,List<Face> faces=null){
         using(var r=new BinaryReader(File.OpenRead(file))){
             if(Encoding.ASCII.GetString(r.ReadBytes(6))!="sc6969")throw new InvalidDataException("模型头无效");
             if(r.ReadInt32()>5)Skip(r,4);
@@ -73,7 +122,7 @@ internal static class TrackGrid {
                 for(int j=Count(r);j>0;j--){Str(r);Skip(r,40);}
                 for(int j=Count(r);j>0;j--){Str(r);Skip(r,4);Str(r);}
             }
-            var result=new List<Slot>();Node(r,0,result,name,gates,null);return result;
+            var result=new List<Slot>();Node(r,0,result,name,gates,null,faces);return result;
         }
     }
     // KN5 AC_TIME_n_L/R are the timing planes for the selected layout.
