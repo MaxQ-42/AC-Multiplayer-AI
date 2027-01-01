@@ -72,14 +72,14 @@ partial class Dashboard{
         });
     }
     void QuickPresets(){
-        Popup(presetMenu,245,209,p=>{
+        Popup(presetMenu,245,249,p=>{
             L(p,GroupName,16,5,206,31,10.2f,true,Theme.Dim);
-            Action[] commands={SaveHere,LoadFromFile,Export,()=>ShowPage(8)};
-            string[] names={"保存当前设置    Ctrl + S","导入比赛预设…","导出当前预设…","设置与分享"};
+            Action[] commands={SaveHere,SaveCurrentAsGroup,LoadFromFile,Export,()=>ShowPage(8)};
+            string[] names={"保存当前设置    Ctrl + S","另存为新比赛组别…","导入比赛预设…","导出当前预设…","设置与分享"};
             for(int i=0;i<commands.Length;i++){
                 int n=i;
                 var button=(DarkButton)B(p,names[i],9,40+i*40,226,37,()=>{HideQuick();Try(commands[n]);});
-                button.Flat=true;button.Font=Face(9.8f);
+                button.Flat=true;button.Font=Face(9.8f,i==1);
             }
         },true);
     }

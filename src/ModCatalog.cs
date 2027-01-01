@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Diagnostics;
 using System.Globalization;
 using System.Collections.Generic;
@@ -10,7 +12,8 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 // Automatically scans the local Assetto Corsa installation (vanilla + all mods),
-// extracts vehicle physics profiles from data.acd / data/, syncs server assets,
+// extracts rich CM-compatible metadata (brand, badge, country, year, series, tags, specs),
+// builds vehicle physics profiles from data.acd / data/, syncs server assets,
 // and prepares cached race-physics.bin on demand via AssettoServer.exe.
 public static class ModCatalog {
     static readonly object sync=new object();
@@ -21,11 +24,13 @@ public static class ModCatalog {
     static readonly Dictionary<string,Dictionary<string,string>> skinLabelCache=new Dictionary<string,Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
     static readonly Dictionary<string,string> profileCache=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
     static readonly Dictionary<string,Tuple<string,string>> hashCache=new Dictionary<string,Tuple<string,string>>(StringComparer.OrdinalIgnoreCase);
+    static readonly Dictionary<string,Bitmap> badgeCache=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
 
     public sealed class CarMeta {
-        public string Id,Name,Brand,Group,Shift,Class;
+        public string Id,Name,Brand,Country,CountryCN,Author,Group,Series,Shift,Class;
+        public string Power,Weight,PwRatio,Torque,BadgePath;
         public string[] Tags;
-        public int TopSpeed;
+        public int TopSpeed,Year;
         public bool BuiltIn;
     }
 
@@ -33,9 +38,150 @@ public static class ModCatalog {
         lock(sync){
             scannedCars=null;scannedTracks=null;
             skinCache.Clear();skinLabelCache.Clear();profileCache.Clear();hashCache.Clear();
+            foreach(var b in badgeCache.Values)if(b!=null)try{b.Dispose();}catch{}
+            badgeCache.Clear();
         }
         TrackData.Reload();
         Garage.Reload();
+    }
+
+    static readonly Dictionary<string,string> countryAlias=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
+        {"england","Great Britain"},{"uk","Great Britain"},{"united kingdom","Great Britain"},{"gb","Great Britain"},{"britain","Great Britain"},{"scotland","Great Britain"},{"wales","Great Britain"},
+        {"u.s.a.","USA"},{"u.s.a","USA"},{"united states","USA"},{"united states of america","USA"},{"america","USA"},{"us","USA"},
+        {"u.a.e.","UAE"},{"united arab emirates","UAE"},{"abu dhabi","UAE"},
+        {"korea","South Korea"},{"republic of korea","South Korea"},
+        {"czechia","Czech Republic"},{"deutschland","Germany"},{"italia","Italy"},{"espana","Spain"},{"españa","Spain"},{"nederland","Netherlands"},{"holland","Netherlands"},{"belgie","Belgium"},{"belgique","Belgium"},{"suisse","Switzerland"},{"osterreich","Austria"},{"österreich","Austria"},{"nippon","Japan"},{"prc","China"}
+    };
+    static readonly Dictionary<string,string> countryCNMap=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
+        {"Italy","意大利"},{"Germany","德国"},{"Great Britain","英国"},{"USA","美国"},{"Japan","日本"},{"China","中国"},
+        {"France","法国"},{"Austria","奥地利"},{"Spain","西班牙"},{"Netherlands","荷兰"},{"Belgium","比利时"},{"Canada","加拿大"},
+        {"Australia","澳大利亚"},{"Brazil","巴西"},{"Bahrain","巴林"},{"Saudi Arabia","沙特"},{"UAE","阿联酋"},{"Qatar","卡塔尔"},
+        {"Singapore","新加坡"},{"Monaco","摩纳哥"},{"Mexico","墨西哥"},{"Switzerland","瑞士"},{"Sweden","瑞典"},{"South Korea","韩国"},
+        {"Malaysia","马来西亚"},{"Portugal","葡萄牙"},{"Hungary","匈牙利"},{"Azerbaijan","阿塞拜疆"},{"Czech Republic","捷克"},
+        {"Poland","波兰"},{"Finland","芬兰"},{"Russia","俄罗斯"},{"Turkey","土耳其"},{"South Africa","南非"},{"Argentina","阿根廷"},
+        {"New Zealand","新西兰"},{"Thailand","泰国"},{"India","印度"},{"Indonesia","印度尼西亚"},{"Greece","希腊"},{"Denmark","丹麦"},
+        {"Norway","挪威"},{"Ireland","爱尔兰"},{"Taiwan","中国台湾"},{"Hong Kong","中国香港"},{"Macau","中国澳门"},{"Macao","中国澳门"}
+    };
+
+    public static string NormalizeCountry(string raw){
+        if(string.IsNullOrWhiteSpace(raw))return "";
+        string s=raw.Trim();
+        string mapped;
+        if(countryAlias.TryGetValue(s,out mapped))return mapped;
+        return s;
+    }
+    public static string CountryDisplay(string norm){
+        if(string.IsNullOrEmpty(norm))return "其他地区";
+        string cn;
+        return countryCNMap.TryGetValue(norm,out cn)?cn:norm;
+    }
+
+    static string InferCarCountry(string rawCountry,string brand,string[] tags){
+        string norm=NormalizeCountry(rawCountry);
+        if(!string.IsNullOrEmpty(norm))return norm;
+        if(tags!=null)foreach(string t in tags){
+            string c=NormalizeCountry(t.TrimStart('#'));
+            if(countryCNMap.ContainsKey(c))return c;
+        }
+        string b=(brand??"").ToLowerInvariant();
+        if(b.Contains("ferrari")||b.Contains("lamborghini")||b.Contains("alfa")||b.Contains("maserati")||b.Contains("pagani")||b.Contains("abarth")||b.Contains("dallara")||b.Contains("lancia")||b.Contains("fiat"))return "Italy";
+        if(b.Contains("porsche")||b.Contains("bmw")||b.Contains("audi")||b.Contains("mercedes")||b.Contains("volkswagen")||b.Contains("opel")||b.Contains("ruf"))return "Germany";
+        if(b.Contains("mclaren")||b.Contains("aston")||b.Contains("lotus")||b.Contains("bentley")||b.Contains("jaguar")||b.Contains("williams")||b.Contains("gordon")||b.Contains("caterham")||b.Contains("radical")||b.Contains("ginetta"))return "Great Britain";
+        if(b.Contains("toyota")||b.Contains("nissan")||b.Contains("honda")||b.Contains("mazda")||b.Contains("subaru")||b.Contains("mitsubishi")||b.Contains("lexus")||b.Contains("suzuki")||b.Contains("acura"))return "Japan";
+        if(b.Contains("ford")||b.Contains("chevrolet")||b.Contains("corvette")||b.Contains("cadillac")||b.Contains("dodge")||b.Contains("shelby")||b.Contains("tesla")||b.Contains("haas")||b.Contains("buick"))return "USA";
+        if(b.Contains("renault")||b.Contains("peugeot")||b.Contains("alpine")||b.Contains("bugatti")||b.Contains("citroen")||b.Contains("oreca")||b.Contains("ligier"))return "France";
+        if(b.Contains("red bull")||b.Contains("ktm"))return "Austria";
+        if(b.Contains("cupra")||b.Contains("seat"))return "Spain";
+        if(b.Contains("hyundai")||b.Contains("kia"))return "South Korea";
+        if(b.Contains("koenigsegg")||b.Contains("volvo")||b.Contains("polestar"))return "Sweden";
+        if(b.Contains("lynk")||b.Contains("xiaomi")||b.Contains("byd")||b.Contains("nio")||b.Contains("geely")||b.Contains("mg "))return "China";
+        return "";
+    }
+
+    static int ExtractYear(Dictionary<string,object> ui,string name,string[] tags,string id){
+        if(ui!=null&&ui.ContainsKey("year")&&ui["year"]!=null){
+            int y;
+            if(int.TryParse(Convert.ToString(ui["year"],CultureInfo.InvariantCulture).Trim(),out y)&&y>=1920&&y<=2035)return y;
+        }
+        var m=Regex.Match((name??"")+" "+string.Join(" ",tags??new string[0])+" "+(id??""),@"(?<!\d)(19[5-9]\d|20[0-3]\d)(?!\d)");
+        if(m.Success){
+            int y;if(int.TryParse(m.Groups[1].Value,out y))return y;
+        }
+        return 0;
+    }
+
+    public static string NormalizeBrand(string raw,string name){
+        string b=(raw??"").Trim();
+        if(string.IsNullOrEmpty(b)){
+            var parts=(name??"").Trim().Split(' ');
+            if(parts.Length>0&&parts[0].Length>=2)b=parts[0];
+        }
+        if(string.IsNullOrEmpty(b))return "其他品牌";
+        // Merge ALL-CAPS duplicates like "FERRARI F1" -> "Ferrari F1" while keeping short acronyms (BMW, VRC, RSS, F1, KTM, BYD, AMG).
+        if(b.Length>4&&b==b.ToUpperInvariant()&&b.Any(char.IsLetter)){
+            var words=b.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries);
+            for(int i=0;i<words.Length;i++){
+                string w=words[i];
+                if(w.Length<=3||w.Any(char.IsDigit))continue;
+                words[i]=char.ToUpperInvariant(w[0])+w.Substring(1).ToLowerInvariant();
+            }
+            b=string.Join(" ",words);
+        }
+        return b;
+    }
+
+    public static string DetectSeries(string id,string name,string brand,string cls,string[] tags){
+        string lo=((id??"")+" "+(name??"")+" "+(brand??"")+" "+(cls??"")+" "+string.Join(" ",tags??new string[0])).ToLowerInvariant();
+        if(lo.Contains("indycar")||lo.Contains("indy 500")||lo.Contains("dallara_ir")||lo.Contains("dw12")||Regex.IsMatch(lo,@"\bindy\b"))return "IndyCar";
+        if(lo.Contains("formula 1")||lo.Contains("formula1")||lo.Contains("grand prix")||lo.Contains("singleseater")||lo.Contains("open wheeler")||lo.Contains("openwheel")||lo.Contains("formula")||lo.Contains("sf26")||Regex.IsMatch(lo,@"\b(f1|f2|f3|f4|gp2|gp3)\b"))return "F1 / 方程式";
+        if(lo.Contains("lmp1")||lo.Contains("lmp2")||lo.Contains("lmp3")||lo.Contains("lmdh")||lo.Contains("lmh")||lo.Contains("wec")||lo.Contains("oreca")||lo.Contains("prototype")||lo.Contains("group c")||lo.Contains("le mans")||lo.Contains("lemans"))return "WEC / 原型耐力";
+        if(lo.Contains("tcr")||lo.Contains("wtcr")||lo.Contains("btcc")||lo.Contains("touring")||lo.Contains("nascar")||lo.Contains("v8 supercar"))return "TCR / 房车";
+        if(lo.Contains("gt3")||lo.Contains("gt2")||lo.Contains("gte")||lo.Contains("gt4")||lo.Contains("gt500")||lo.Contains("gt1")||lo.Contains("dtm")||lo.Contains("super trofeo")||lo.Contains("challenge")||lo.Contains("cup")||((cls??"").Equals("race",StringComparison.OrdinalIgnoreCase)&&Regex.IsMatch(lo,@"\bgt\b")))return "GT 赛车";
+        if(lo.Contains("rally")||lo.Contains("wrc")||lo.Contains("drift")||Regex.IsMatch(lo,@"\brx\b"))return "拉力 / 漂移";
+        if((cls??"").Equals("street",StringComparison.OrdinalIgnoreCase)||lo.Contains("street")||lo.Contains("supercar")||lo.Contains("hypercar")||lo.Contains("road"))return "超跑 / 街车";
+        return "其他赛车";
+    }
+
+    public static string DetectTrackCategory(string name,string variant,string[] tags,bool special){
+        string lo=((name??"")+" "+(variant??"")+" "+string.Join(" ",tags??new string[0])).ToLowerInvariant();
+        if(lo.Contains("oval")||lo.Contains("indy")||lo.Contains("speedway")||lo.Contains("nascar"))return "椭圆 / Indy";
+        if(lo.Contains("formula 1")||lo.Contains("formula1")||lo.Contains("grand prix")||lo.Contains("pyyer")||Regex.IsMatch(lo,@"\bf1\b"))return "F1 大奖赛";
+        if(lo.Contains("drift")||lo.Contains("touge")||lo.Contains("hillclimb")||lo.Contains("akina")||lo.Contains("ebisu")||lo.Contains("mountain"))return "山路 / 漂移";
+        if(lo.Contains("highway")||lo.Contains("freeroam")||lo.Contains("shutoko")||lo.Contains("traffic")||lo.Contains("autobahn")||lo.Contains("canyons")||Regex.IsMatch(lo,@"\bc1\b"))return "公路 / 漫游";
+        if(special)return "自由练习";
+        return "正规赛道";
+    }
+
+    public static Bitmap BadgeThumb(string badgePath,int size){
+        if(string.IsNullOrEmpty(badgePath)||!File.Exists(badgePath))return null;
+        string key=badgePath+"|"+size;
+        lock(sync){
+            Bitmap cached;
+            if(badgeCache.TryGetValue(key,out cached))return cached;
+        }
+        Bitmap thumb=null;
+        try{
+            using(var fs=new FileStream(badgePath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var img=Image.FromStream(fs,false,false)){
+                thumb=new Bitmap(size,size,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                using(var g=Graphics.FromImage(thumb)){
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    double ratio=Math.Min((double)size/Math.Max(1,img.Width),(double)size/Math.Max(1,img.Height));
+                    int w=Math.Max(1,(int)Math.Round(img.Width*ratio)),h=Math.Max(1,(int)Math.Round(img.Height*ratio));
+                    g.DrawImage(img,(size-w)/2,(size-h)/2,w,h);
+                }
+            }
+        }catch{if(thumb!=null){thumb.Dispose();thumb=null;}}
+        lock(sync){
+            if(badgeCache.Count>220){
+                foreach(var b in badgeCache.Values)if(b!=null)try{b.Dispose();}catch{}
+                badgeCache.Clear();
+            }
+            badgeCache[key]=thumb;
+        }
+        return thumb;
     }
 
     static string CleanJson(string raw){
@@ -150,15 +296,24 @@ public static class ModCatalog {
                     string name=Str(ui,"name");
                     if(string.IsNullOrEmpty(name))name=id.Replace('_',' ');
                     if(IsHelperCar(id,name))continue;
-                    string brand=Str(ui,"brand");
+                    string brand=NormalizeBrand(Str(ui,"brand"),name);
                     string cls=Str(ui,"class");
                     var tags=StrArray(ui,"tags");
+                    string country=InferCarCountry(Str(ui,"country"),brand,tags);
+                    int year=ExtractYear(ui,name,tags,id);
+                    string author=Str(ui,"author");
                     var specs=ui!=null&&ui.ContainsKey("specs")?ui["specs"] as Dictionary<string,object>:null;
                     int top=(int)Math.Round(FirstNumber(Str(specs,"topspeed"),260));
                     if(top<80||top>520)top=260;
+                    string badge=Path.Combine(dir,"ui","badge.png");
                     map[id]=new CarMeta{
-                        Id=id,Name=name,Brand=brand,Class=cls,Tags=tags,
+                        Id=id,Name=name,Brand=brand,Country=country,CountryCN=CountryDisplay(country),
+                        Year=year,Author=author,Class=cls,Tags=tags,
+                        Series=DetectSeries(id,name,brand,cls,tags),
                         Shift=DetectShift(tags,cls),Group=DetectGroup(cls,tags),
+                        Power=Str(specs,"bhp"),Weight=Str(specs,"weight"),
+                        PwRatio=Str(specs,"pwratio"),Torque=Str(specs,"torque"),
+                        BadgePath=File.Exists(badge)?badge:"",
                         TopSpeed=top,BuiltIn=false
                     };
                 }
@@ -219,6 +374,15 @@ public static class ModCatalog {
             var result=new List<TrackData>(builtIn);
             var seen=new HashSet<string>(builtIn.Select(t=>t.Key),StringComparer.OrdinalIgnoreCase);
             string ac=Visibility.GameDir();
+            // Enrich built-in tracks with real ui_track.json metadata (country, city, year, tags, category)
+            if(!string.IsNullOrEmpty(ac)){
+                foreach(var bt in result){
+                    string uiPath=bt.Layout.Length==0
+                        ?Path.Combine(ac,"content","tracks",bt.Folder,"ui","ui_track.json")
+                        :Path.Combine(ac,"content","tracks",bt.Folder,"ui",bt.Layout,"ui_track.json");
+                    EnrichTrackMeta(bt,ParseJson(uiPath));
+                }
+            }
             string root=string.IsNullOrEmpty(ac)?null:Path.Combine(ac,"content","tracks");
             if(!string.IsNullOrEmpty(root)&&Directory.Exists(root)){
                 foreach(string dir in Directory.GetDirectories(root).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase)){
@@ -265,10 +429,31 @@ public static class ModCatalog {
         string aiFile=Path.Combine(dataRoot,"ai","fast_lane.ai");
         bool hasAi=File.Exists(aiFile)&&new FileInfo(aiFile).Length>=128;
         seen.Add(key);
-        list.Add(new TrackData{
+        var td=new TrackData{
             Folder=folder,Layout=layout,Name=name,Variant=variant,
             Boxes=pits,Meters=(int)Math.Round(dist),Kind=hasAi?"mod":"solo",LocalMod=true
-        });
+        };
+        EnrichTrackMeta(td,ui);
+        list.Add(td);
+    }
+
+    static void EnrichTrackMeta(TrackData td,Dictionary<string,object> ui){
+        var tags=StrArray(ui,"tags");
+        string country=NormalizeCountry(Str(ui,"country"));
+        if(string.IsNullOrEmpty(country)&&tags.Length>0){
+            foreach(string t in tags){
+                string c=NormalizeCountry(t.TrimStart('#'));
+                if(countryCNMap.ContainsKey(c)){country=c;break;}
+            }
+        }
+        td.Country=country;
+        td.CountryCN=CountryDisplay(country);
+        td.City=Str(ui,"city");
+        td.Author=Str(ui,"author");
+        td.Tags=tags;
+        td.TagsText=string.Join(" ",tags);
+        td.Year=ExtractYear(ui,td.FullName,tags,td.Key);
+        td.Category=DetectTrackCategory(td.Name,td.Variant,tags,td.Special);
     }
 
     static string FileStamp(string path){

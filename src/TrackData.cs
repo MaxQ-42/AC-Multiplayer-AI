@@ -9,7 +9,9 @@ using System.Windows.Forms;
 
 public sealed class TrackData{
     public string Folder,Layout,Name,Variant,Kind;
-    public int Boxes,Meters;
+    public string Country="",CountryCN="",City="",Author="",Category="正规赛道",TagsText="";
+    public string[] Tags=new string[0];
+    public int Boxes,Meters,Year;
     public bool LocalMod;
     public string Key{get{return Folder+(Layout.Length==0?"":"-"+Layout);}}
     public bool Special{get{return Kind=="solo";}}
@@ -22,6 +24,13 @@ public sealed class TrackData{
     public string UI{get{return Path.Combine(Visibility.GameDir()??"","content","tracks",Folder,"ui",Layout);}}
     public string Physics{get{return Path.Combine(AppFiles.Root,"physics",Key+".bin");}}
     public string Summary{get{return Special?"自由练习":(Boxes+" 个车位");}}
+    public bool MatchesQuery(string query){
+        if(string.IsNullOrWhiteSpace(query))return true;
+        string hay=FullName+" "+Key.Replace('_',' ')+" "+Key+" "+Country+" "+CountryCN+" "+City+" "+Author+" "+Category+" "+(Year>0?Year.ToString():"")+" "+TagsText+" "+(LocalMod?"mod 模组 ":"内置 官方 ")+(Special?"双人 练习":"");
+        foreach(string tok in query.Split(new[]{' ','\t','　'},StringSplitOptions.RemoveEmptyEntries))
+            if(hay.IndexOf(tok,StringComparison.OrdinalIgnoreCase)<0)return false;
+        return true;
+    }
     public static string Default(string id){
         int idx=Array.IndexOf(RaceSettings.ids,id);
         if(idx>=0&&idx<RaceSettings.tracks.Length)return RaceSettings.tracks[idx];

@@ -4,10 +4,11 @@
 
 ## 1. 当前版本基线
 
-- **统一主干版本**：`v6.3`
-- **融合来源**：
+- **统一主干版本**：`v6.4`
+- **演进历程**：
   - Codex `6.2`：双端合一安装包（`Setup.cs`）、`HealthDialog` + `NetworkDialog`、全站深色滚动条（`DarkScroll.cs` / `CourseRail.cs`）、`VideoSettings.cs`、原生下拉框美化。
-  - Antigravity `5.5 / 5.6 / 6.3`：高清重绘左上角 Logo、精简右上角三图标按钮、单页滚轮逐车设置（`OpponentList`）、全本机官方/Mod 车辆与赛道扫描 + `data.acd` 解析 + 按需物理烘焙（`ModCatalog.cs`）、自定义比赛组别与搜索弹窗（`CustomGroups.cs`）、`NJ7` + `META7?` 动态 Mod 房校验、零成本多源在线热更新（`Updater.cs`）。
+  - Antigravity + Codex `6.3`：融合单页滚轮逐车设置（`OpponentList`）、Mod 自动扫描与按需烘焙（`ModCatalog.cs`）、`NJ7` + `META7?` 校验与零成本在线热更新（`Updater.cs`），并经 Codex `gpt-6.3-astra` 联合复核闭环修复。
+  - Antigravity `6.4`：深度参考 Content Manager 重构三栏选车（真实品牌徽标/国家/Tag/系列/年份/参数矩阵）与三栏选赛道（国家/Tag/年份/类别），新增自由混组一键「另存为新组别」与 CM 级自定义赛季组别管理器。
 
 ## 2. 关键不变量（修改代码时务必保持）
 

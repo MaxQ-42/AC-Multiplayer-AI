@@ -32,7 +32,7 @@ partial class Dashboard:Form{
     Label humanLimit;
     Panel guestCard,singleCard,dualTools,multiTools;
     Button quickRace,sessionLength,swapCars,firstPair,midPair,lastPair,prevSeat,nextSeat,searchHostCar,searchGuestCar,manageGroups;
-    DarkButton updateBadge;
+    DarkButton updateBadge,saveAsGroupBtn,saveGroupAI;
     Action arrangeHeader;
     ComboBox seat;
     int seatIndex=1;
@@ -94,6 +94,12 @@ partial class Dashboard:Form{
         gridSize.Text=free>0?"余 "+free+" 车位":"车位已满";
         status.Text=dirty?"● 未保存":"已保存";
         status.ForeColor=dirty?mint:Theme.Muted;
+        UpdateSaveGroupButtons();
+    }
+    void UpdateSaveGroupButtons(){
+        bool showDyn=full&&GroupStore.IsDynamic(Id);
+        if(saveAsGroupBtn!=null)saveAsGroupBtn.Visible=showDyn&&pg==6;
+        if(saveGroupAI!=null)saveGroupAI.Visible=showDyn&&pg==1;
     }
     void ChooseTrack(){
         using(var d=new CourseDialog(settings.Course,Id,settings.humanCount)){
@@ -176,9 +182,52 @@ partial class Dashboard:Form{
             loadedTrack=null;
         }finally{busy=prev;}
     }
+    string[] CurrentLineupModels(){
+        try{
+            return Garage.Resolve(Id,settings).Models.Where(c=>!string.IsNullOrEmpty(c)&&Garage.All.ContainsKey(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }catch{
+            var list=new List<string>();
+            for(int i=0;i<settings.humanCount;i++)list.Add(settings.HumanModel(i));
+            return list.Where(c=>!string.IsNullOrEmpty(c)&&Garage.All.ContainsKey(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+    string SuggestGroupName(string[] lineup){
+        var carsInfo=(lineup??new string[0]).Where(c=>Garage.All.ContainsKey(c)).Select(c=>Garage.All[c]).ToArray();
+        var topSeries=carsInfo.GroupBy(c=>c.series).OrderByDescending(g=>g.Count()).Select(g=>g.Key).FirstOrDefault()??"";
+        int topYear=carsInfo.Where(c=>c.year>0).GroupBy(c=>c.year).OrderByDescending(g=>g.Count()).Select(g=>g.Key).FirstOrDefault();
+        if(topSeries=="IndyCar")return topYear>0?"IndyCar "+topYear:"IndyCar";
+        if(topSeries=="F1 / 方程式")return topYear>0?"F1 "+topYear:"F1 方程式";
+        if(topSeries=="WEC / 原型耐力")return topYear>0?"WEC "+topYear:"WEC 耐力混跑";
+        if(topSeries=="GT 赛车")return topYear>0?"GT "+topYear:"GT 赛车组";
+        if(topSeries=="TCR / 房车")return topYear>0?"TCR "+topYear:"TCR 房车组";
+        return "自由混组 "+(GroupStore.LoadCustom().Count+1);
+    }
+    void SaveCurrentAsGroup(){
+        CommitInputs();
+        var lineup=CurrentLineupModels();
+        using(var dlg=new SaveGroupDialog(SuggestGroupName(lineup),settings.Course.FullName,lineup,GroupName)){
+            if(dlg.ShowDialog(this)!=DialogResult.OK||dlg.ResultGroup==null)return;
+            var allCustom=GroupStore.LoadCustom().Select(g=>new GroupEntry{
+                id=g.id,name=g.name,defaultTrack=g.id==dlg.ResultGroup.id?settings.trackKey:g.defaultTrack,
+                cars=(g.cars??new string[0]).ToArray()
+            }).ToList();
+            GroupStore.SaveCustom(allCustom);
+            if(dlg.SaveRaceConfig){
+                var copy=RaceSettings.ReadString(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(settings));
+                copy.ForRoom(dlg.ResultGroup.id);
+                copy.Save(RaceSettings.Profile(dlg.ResultGroup.id));
+            }
+            ReloadGroups(dlg.ResultGroup.id);
+            settings=RaceSettings.Load(Id);
+            File.WriteAllText(LastUsed,Id);
+            dirty=false;rememberAI=-1;
+            RefreshForm();
+            Notify("已保存新比赛组别「"+dlg.ResultGroup.name+"」并自动切换。");
+        }
+    }
     void OpenGroupManager(){
         if(!Confirm())return;
-        using(var dlg=new GroupManagerDialog()){
+        using(var dlg=new GroupManagerDialog(CurrentLineupModels(),settings.trackKey)){
             dlg.ShowDialog(this);
             if(dlg.Changed){
                 string target=dlg.ActivateGroupId??Id;
@@ -544,6 +593,7 @@ partial class Dashboard:Form{
             gridnote.Visible=page==6;tip.Visible=page!=6;
             head.Text=heads[page];
             tip.Text=page==1?DriverMessage():tips[page];clear.Visible=page==2;unify.Visible=page==0||page==1;
+            UpdateSaveGroupButtons();
             SyncStatus();
         }finally{
             if(workPane!=null)workPane.ResumeLayout(false);ResumeLayout(false);
@@ -943,6 +993,10 @@ partial class Dashboard:Form{
         timeLabel=ActionButton(this,"",958,190,96,32,()=>QuickLevels(false),"\uE823");timeLabel.Subtle=true;timeLabel.Font=Theme.Display(11.5f);
         weather=ActionButton(this,"",1062,190,115,32,QuickWeather,"");weather.Subtle=true;weather.RightSymbol="\uE70D";weather.Font=Face(9.4f);
         tooltip.SetToolTip(timeLabel,"快速调整发车时间");tooltip.SetToolTip(weather,"快速选择天气");
+        saveAsGroupBtn=ActionButton(this,"另存为新组别",816,190,134,32,SaveCurrentAsGroup,"\uE74E");saveAsGroupBtn.Subtle=true;saveAsGroupBtn.Font=Face(9.1f,true);saveAsGroupBtn.Visible=false;
+        saveGroupAI=ActionButton(this,"另存为新组别",898,190,134,32,SaveCurrentAsGroup,"\uE74E");saveGroupAI.Subtle=true;saveGroupAI.Font=Face(9.1f,true);saveGroupAI.Visible=false;
+        tooltip.SetToolTip(saveAsGroupBtn,"将当前自由混组的车型、赛道与 AI 阵容命名保存为独立比赛组别（如 F1 2026、WEC、IndyCar）");
+        tooltip.SetToolTip(saveGroupAI,"将当前自由混组的车型、赛道与 AI 阵容命名保存为独立比赛组别（如 F1 2026、WEC、IndyCar）");
         nextDrivers=B(this,"逐车设置 ›",898,190,136,32,()=>{ShowPage(1);});((DarkButton)nextDrivers).Subtle=true;nextDrivers.Font=Face(9.3f,true);
         clear=B(this,"重置晴天 14:00",1002,190,175,32,()=>{settings["Weather"]=settings["Minute"]=settings["Mult"]=settings["Wind"]=settings["Dir"]=0;settings["Hour"]=14;settings["Air"]=22;settings["Road"]=28;dirty=true;RefreshForm();});((DarkButton)clear).Subtle=true;clear.Font=Face(9.3f,true);
         unify=B(this,"统一水平",1042,190,135,32,()=>{settings.Unify();dirty=true;RefreshForm();});((DarkButton)unify).Subtle=true;unify.Font=Face(9.3f,true);
@@ -990,7 +1044,7 @@ partial class Dashboard:Form{
         if(!preview)Shown+=(o,e)=>SilentUpdateCheck();
         if(!preview&&OtherHost()){
             connection.Text="●   旧版房间运行中";
-            Notify("已保留旧版房间。准备切换时，请先在旧版点「关闭房间」，再用 6.3 开房。");
+            Notify("已保留旧版房间。准备切换时，请先在旧版点「关闭房间」，再用 "+AppFiles.Version+" 开房。");
         }
         if(!preview)using(var old=ControlRoom.Previous())if(old!=null){
             Notify("3.2 仍在运行。全员离场后点「开房并进入」，确认即可切换空房。");
@@ -1075,7 +1129,7 @@ partial class Dashboard:Form{
             if(quickPanel==null)throw new Exception("Missing quick panel "+point.Text);
             var box=((ToolStripControlHost)quickPanel.Items[0]).Control;
             if(point==presetMenu){
-                if(box.Controls.OfType<Button>().Count()!=4)throw new Exception("preset actions");
+                if(box.Controls.OfType<Button>().Count()!=5)throw new Exception("preset actions");
             }else{
                 string select="确定";
                 if(point==weather)select="多云";
@@ -1299,7 +1353,7 @@ partial class Dashboard:Form{
             if(!Updater.IsNewer(parsed.version,AppFiles.Version)||Updater.IsNewer("6.2",AppFiles.Version))throw new Exception("Updater version compare failed");
             using(var picker=new CourseDialog(TrackData.All[0],"tcr")){
                 picker.StartPosition=FormStartPosition.Manual;picker.Location=new Point(-12000,-12000);picker.Show();Application.DoEvents();
-                var list=AllVisible(picker).OfType<ListBox>().Single();
+                var list=AllVisible(picker).OfType<CourseList>().Single();
                 var router=new WheelRouter();var msg=Message.Create(list.Handle,0x20a,(IntPtr)(-120<<16),IntPtr.Zero);
                 list.TopIndex=0;int chosen=list.SelectedIndex;WheelRouter.TestHit=list.Handle;
                 try{router.PreFilterMessage(ref msg);}finally{WheelRouter.TestHit=IntPtr.Zero;}
@@ -1310,11 +1364,28 @@ partial class Dashboard:Form{
                 if(list.Items.Count!=1||list.TopIndex!=0)throw new Exception("Single search");
                 filter.Text="no such circuit 0206";Application.DoEvents();if(list.Items.Count!=0)throw new Exception("Empty search");
                 filter.Clear();Application.DoEvents();
-                for(int j=0;j<list.Items.Count;j++){list.SelectedIndex=j;Application.DoEvents();}
+                int sweep=Math.Min(45,list.Items.Count);
+                for(int j=0;j<sweep;j++){list.SelectedIndex=j;Application.DoEvents();}
                 list.SelectedIndex=0;list.TopIndex=0;WaitPreview(()=>picker.PreviewReady);
                 using(var shot=new Bitmap(picker.Width,picker.Height)){picker.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tracks.png"));}
                 picker.Close();
             }
+            using(var cp=new CarPickerDialog(Garage.All.Keys.ToArray(),freeCfg.hostModel,"选择车辆")){
+                cp.StartPosition=FormStartPosition.Manual;cp.Location=new Point(-12000,-12000);cp.Show();Application.DoEvents();
+                using(var shot=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"carpicker.png"));}
+                cp.Close();
+            }
+            using(var gm=new GroupManagerDialog(new[]{freeCfg.hostModel,freeCfg.guestModel},"spa")){
+                gm.StartPosition=FormStartPosition.Manual;gm.Location=new Point(-12000,-12000);gm.Show();Application.DoEvents();
+                using(var shot=new Bitmap(gm.Width,gm.Height)){gm.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"groups.png"));}
+                gm.Close();
+            }
+            using(var sg=new SaveGroupDialog("F1 2026","斯帕 · 大奖赛",new[]{freeCfg.hostModel,freeCfg.guestModel},"自由混选")){
+                sg.StartPosition=FormStartPosition.Manual;sg.Location=new Point(-12000,-12000);sg.Show();Application.DoEvents();
+                using(var shot=new Bitmap(sg.Width,sg.Height)){sg.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"savegroup.png"));}
+                sg.Close();
+            }
+            venue=6;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("freeGroup");
             ShowPage(7);
         }
         var rtest=new Race(full,full?"nls":null,false,false);

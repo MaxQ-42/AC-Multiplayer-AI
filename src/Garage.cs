@@ -6,14 +6,22 @@ using System.Text.RegularExpressions;
 using System.Globalization;
 partial class Garage{
     public string id,name,group,shift,profile,brand,tagsText;
-    public string[] skins;
-    public int top;
+    public string country="",countryCN="",author="",series="",power="",weight="",pwRatio="",torque="",badgePath="";
+    public string[] skins,tags=new string[0];
+    public int top,year;
     public bool builtIn;
     static Dictionary<string,Garage> catalog;
     public static void Reload(){catalog=null;}
     public static bool IsBuiltIn(string k){
         if(k=="ferrari_sf26")return true;
         Garage g;return All.TryGetValue(k,out g)&&g.builtIn;
+    }
+    public bool MatchesQuery(string query){
+        if(string.IsNullOrWhiteSpace(query))return true;
+        string hay=name+" "+id+" "+id.Replace('_',' ')+" "+brand+" "+country+" "+countryCN+" "+series+" "+group+" "+shift+" "+author+" "+(year>0?year.ToString():"")+" "+tagsText+" "+(builtIn?"内置 官方":"mod 模组");
+        foreach(string tok in query.Split(new[]{' ','\t','　'},StringSplitOptions.RemoveEmptyEntries))
+            if(hay.IndexOf(tok,StringComparison.OrdinalIgnoreCase)<0)return false;
+        return true;
     }
     public static Dictionary<string,Garage> All {
         get{
@@ -27,8 +35,10 @@ partial class Garage{
                         string p=File.ReadAllText(Path.Combine(path,"profile.txt")).TrimEnd();
                         if(!p.StartsWith("      - Model: \""+k+"\""))throw new InvalidDataException("车辆物理模板不匹配 "+k);
                         int top=(int)Math.Ceiling(double.Parse(Regex.Match(p,@"TopSpeedKph:\s*([0-9.]+)").Groups[1].Value,CultureInfo.InvariantCulture));
-                        d[k]=new Garage{id=k,name=read("name"),group=read("group"),shift=read("shift"),profile=p,top=top,
-                            brand="",tagsText="",builtIn=true,
+                        string grp=read("group");
+                        d[k]=new Garage{id=k,name=read("name"),group=grp,shift=read("shift"),profile=p,top=top,
+                            brand="",tagsText="",series=grp=="lmp2"?"WEC / 原型耐力":grp=="tcr"?"TCR / 房车":grp=="gt"?"GT 赛车":"超跑 / 街车",
+                            builtIn=true,tags=new string[0],
                             skins=File.ReadAllLines(Path.Combine(path,"skins.txt")).Where(x=>!string.IsNullOrWhiteSpace(x)).ToArray()};
                     }
                 }
@@ -37,11 +47,26 @@ partial class Garage{
                     Garage existing;
                     if(d.TryGetValue(m.Id,out existing)){
                         existing.brand=m.Brand??"";
-                        existing.tagsText=m.Tags!=null?string.Join(" ",m.Tags):"";
+                        existing.country=m.Country??"";
+                        existing.countryCN=m.CountryCN??"";
+                        existing.year=m.Year;
+                        existing.author=m.Author??"";
+                        existing.series=string.IsNullOrEmpty(m.Series)?existing.series:m.Series;
+                        existing.power=m.Power??"";
+                        existing.weight=m.Weight??"";
+                        existing.pwRatio=m.PwRatio??"";
+                        existing.torque=m.Torque??"";
+                        existing.badgePath=m.BadgePath??"";
+                        existing.tags=m.Tags??new string[0];
+                        existing.tagsText=string.Join(" ",existing.tags);
                     }else{
+                        var tarr=m.Tags??new string[0];
                         d[m.Id]=new Garage{
                             id=m.Id,name=m.Name,group=m.Group,shift=m.Shift,brand=m.Brand??"",
-                            tagsText=m.Tags!=null?string.Join(" ",m.Tags):"",
+                            country=m.Country??"",countryCN=m.CountryCN??"",year=m.Year,
+                            author=m.Author??"",series=m.Series??"其他赛车",
+                            power=m.Power??"",weight=m.Weight??"",pwRatio=m.PwRatio??"",torque=m.Torque??"",
+                            badgePath=m.BadgePath??"",tags=tarr,tagsText=string.Join(" ",tarr),
                             profile=null,top=m.TopSpeed,builtIn=false,skins=null
                         };
                     }
