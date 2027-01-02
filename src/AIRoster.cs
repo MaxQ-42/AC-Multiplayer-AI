@@ -152,7 +152,7 @@ partial class Garage {
             if(plan.Models[j]==null){
                 // Keep the original class rotation unless the assigned model has no fresh skin.
                 string m=pool[i%pool.Length];
-                if(id==F1Calendar.GroupId&&r.aiFleet==0){
+                if((id==F1Calendar.GroupId||KunosStreetPacks.IsPack(id))&&r.aiFleet==0){
                     // Count human and manually reserved slots before distributing each automatic seat.
                     m=pool.OrderBy(k=>paints(k).Total).ThenBy(k=>paints(k).Free<=0).First();
                 }

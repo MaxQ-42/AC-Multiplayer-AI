@@ -22,17 +22,22 @@ public static class GroupStore {
     static List<GroupEntry> customCache;
     static string FilePath{get{return Path.Combine(AppFiles.Root,"profiles","custom-groups.json");}}
 
-    public static readonly GroupEntry[] Classics={
-        new GroupEntry{id="nls",name="GT-R 街车",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
-        new GroupEntry{id="nlsgt",name="GT 混合组",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
-        new GroupEntry{id="spa",name="GT 经典组",defaultTrack="spa",builtIn=true},
-        new GroupEntry{id="silverstone",name="SF26 方程式",defaultTrack="ks_silverstone-silverstone_f1_2026",builtIn=true},
-        new GroupEntry{id="tcr",name="TCR Virtual",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
-        new GroupEntry{id="lmp2",name="LMP2 · ORECA",defaultTrack="spa",builtIn=true},
-        new GroupEntry{id="free",name="自由混选 · 全部车辆",defaultTrack="spa",cars=new string[0],builtIn=true},
-        new GroupEntry{id=F1Calendar.GroupId,name=F1Calendar.GroupName,defaultTrack=F1Calendar.Rounds[0].Keys[0],cars=F1Calendar.Cars,builtIn=true},
-        new GroupEntry{id=F3Pack.GroupId,name=F3Pack.GroupName,defaultTrack="melbourne-layout_f1_2026",cars=new[]{F3Pack.PrimaryCarId},builtIn=true}
-    };
+    public static readonly GroupEntry[] Classics=BuildClassics();
+    static GroupEntry[] BuildClassics(){
+        var list=new List<GroupEntry>{
+            new GroupEntry{id="nls",name="GT-R 街车",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
+            new GroupEntry{id="nlsgt",name="GT 混合组",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
+            new GroupEntry{id="spa",name="GT 经典组",defaultTrack="spa",builtIn=true},
+            new GroupEntry{id="silverstone",name="SF26 方程式",defaultTrack="ks_silverstone-silverstone_f1_2026",builtIn=true},
+            new GroupEntry{id="tcr",name="TCR Virtual",defaultTrack="ks_nordschleife-endurance_cup",builtIn=true},
+            new GroupEntry{id="lmp2",name="LMP2 · ORECA",defaultTrack="spa",builtIn=true},
+            new GroupEntry{id="free",name="自由混选 · 全部车辆",defaultTrack="spa",cars=new string[0],builtIn=true},
+            new GroupEntry{id=F1Calendar.GroupId,name=F1Calendar.GroupName,defaultTrack=F1Calendar.Rounds[0].Keys[0],cars=F1Calendar.Cars,builtIn=true}
+        };
+        list.AddRange(KunosStreetPacks.GroupEntries());
+        list.Add(new GroupEntry{id=F3Pack.GroupId,name=F3Pack.GroupName,defaultTrack="melbourne-layout_f1_2026",cars=new[]{F3Pack.PrimaryCarId},builtIn=true});
+        return list.ToArray();
+    }
 
     public static void Reload(){customCache=null;}
     public static bool IsClassicSix(string id){
@@ -139,6 +144,7 @@ public static class GroupStore {
         if(id=="tcr")return RaceSettings.Touring;
         if(id=="nls")return RaceSettings.Supercars;
         if(id==F1Calendar.GroupId)return F1Calendar.AvailableCars();
+        if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.AvailableCars(id);
         if(id==F3Pack.GroupId)return F3Pack.CarPool();
         if(id=="nlsgt"||id=="spa"){
             return Garage.All.Values.Where(v=>v.builtIn&&v.group!="tcr"&&v.group!="lmp2")

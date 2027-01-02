@@ -323,7 +323,7 @@ internal sealed class MenuStyle:ProfessionalColorTable{
 }
 
 internal sealed class CourseDialog:Form{
-    static readonly string[] CategoryFilters={"全部类别","FIA F3 赛历",F1Calendar.Filter,"F1 大奖赛","正规赛道","山路 / 漂移","公路 / 漫游","椭圆 / Indy","自由练习"};
+    static readonly string[] CategoryFilters={"全部类别","FIA F3 赛历",F1Calendar.Filter,KunosStreetPacks.Filter,"F1 大奖赛","正规赛道","山路 / 漂移","公路 / 漫游","椭圆 / Indy","自由练习"};
     CourseList list;
     CourseRail rail;
     ListBox facetList;
@@ -343,6 +343,7 @@ internal sealed class CourseDialog:Form{
     DarkButton raceChoice,sprintChoice,trackChoice;
     int sessionIndex;
     bool F1View{get{return catBox.SelectedItem as string==F1Calendar.Filter;}}
+    bool KunosView{get{return catBox.SelectedItem as string==KunosStreetPacks.Filter;}}
     internal F1Calendar.Round Session{get{return F1View&&Selected!=null&&sessionIndex!=0?F1Calendar.Find(Selected.Key):null;}}
     internal bool Sprint{get{return Session!=null&&sessionIndex==2;}}
     bool searching,buildingFacets;
@@ -372,7 +373,7 @@ internal sealed class CourseDialog:Form{
         Shown+=(o,e)=>{list.Focus();prompt.Visible=filter.TextLength==0;};
         filter.GotFocus+=(o,e)=>prompt.Visible=false;filter.LostFocus+=(o,e)=>prompt.Visible=filter.TextLength==0;
 
-        catBox=Theme.Drop(this,CategoryFilters,450,58,154);catBox.SelectedIndex=group==F3Pack.GroupId?1:group==F1Calendar.GroupId?Array.IndexOf(CategoryFilters,F1Calendar.Filter):0;catBox.AccessibleName="按赛道类别筛选";
+        catBox=Theme.Drop(this,CategoryFilters,450,58,154);catBox.SelectedIndex=group==F3Pack.GroupId?1:group==F1Calendar.GroupId?Array.IndexOf(CategoryFilters,F1Calendar.Filter):KunosStreetPacks.IsPack(group)?Array.IndexOf(CategoryFilters,KunosStreetPacks.Filter):0;catBox.AccessibleName="按赛道类别筛选";
         sortBox=Theme.Drop(this,new[]{"默认排序","车位 多→少","里程 长→短","名称 A-Z"},612,58,132);sortBox.SelectedIndex=0;sortBox.AccessibleName="赛道排序";
         var resetBtn=(DarkButton)Theme.Btn(this,"\uE7A7",754,57,38,36,ResetFilters,false);resetBtn.Subtle=true;resetBtn.Font=Theme.Icons(10.5f);
         tip.SetToolTip(resetBtn,"重置全部筛选");
@@ -428,15 +429,18 @@ internal sealed class CourseDialog:Form{
             var race=F1View?F1Calendar.Find(t.Key):null;
             var f3Stop=race==null?F3Pack.FindStop(t.Key):null;
             bool showF3=f3Stop!=null&&(mode==F3Pack.GroupId||catBox.SelectedIndex==1);
+            var ksTrack=race==null&&!showF3?KunosStreetPacks.FindCircuit(t.Key):null;
+            bool showKs=ksTrack!=null&&(KunosView||KunosStreetPacks.IsPack(mode));
             var fl=Flags.Get(showF3&&string.IsNullOrEmpty(t.Country)?f3Stop.Country:t.Country,20,13);
             if(fl!=null){e.Graphics.DrawImageUnscaled(fl,10,e.Bounds.Y+15);tx=36;}
-            if(showF3||race!=null){
-                bool primary=race!=null||f3Stop.Official2026;
+            if(showF3||race!=null||showKs){
+                bool primary=race!=null||(showF3&&f3Stop.Official2026)||(showKs&&KunosStreetPacks.IsRecommendedTrack(mode,t.Key));
                 int rw=44;
                 Theme.Surface(e.Graphics,new RectangleF(tx,e.Bounds.Y+11,rw,21),
                     primary?Color.FromArgb(182,24,42):Color.FromArgb(44,48,58),
                     primary?Theme.Accent:Theme.Edge,4);
-                Theme.Draw(e.Graphics,race!=null?race.Code:f3Stop.Code,Theme.Face(7.8f,true),Theme.Text,tx,e.Bounds.Y+11,rw,21,true);
+                string tagText=race!=null?race.Code:showF3?f3Stop.Code:KunosStreetPacks.BadgeFor(mode,t.Key);
+                Theme.Draw(e.Graphics,tagText,Theme.Face(7.8f,true),Theme.Text,tx,e.Bounds.Y+11,rw,21,true);
                 tx+=rw+6;
             }
             string rowTitle=race!=null?race.Title:showF3?f3Stop.Title:t.Name;
@@ -444,16 +448,19 @@ internal sealed class CourseDialog:Form{
             var subParts=new List<string>();
             if(race!=null)subParts.Add(race.Weekend+"  ·  "+race.Hour+":00 正赛");
             else if(showF3)subParts.Add(f3Stop.Subtitle);
-            else{
+            else if(showKs){
+                if(!string.IsNullOrEmpty(t.Variant))subParts.Add(t.Variant);
+                subParts.Add(ksTrack.Subtitle);
+            }else{
                 if(!string.IsNullOrEmpty(t.Variant))subParts.Add(t.Variant);
                 if(t.Year>0)subParts.Add(t.Year.ToString());
             }
-            if(!string.IsNullOrEmpty(t.Distance))subParts.Add(t.Distance);
+            if(!string.IsNullOrEmpty(t.Distance)&&!showKs)subParts.Add(t.Distance);
             Theme.Draw(e.Graphics,string.Join(" · ",subParts),Theme.Face(8.3f),sel?Theme.Text:Theme.Muted,tx,e.Bounds.Y+23,Math.Max(40,308-tx),18);
             string badge=t.Special?"练习":t.Boxes+" 位";
             Theme.Draw(e.Graphics,badge,Theme.Face(8.5f,true),t.Special?Theme.Muted:Theme.Text,312,e.Bounds.Y+3,96,20,true);
-            string subBadge=race!=null?(race.SprintHour>0?"冲刺 + 正赛":"正赛 "+race.Laps+" 圈"):showF3?(f3Stop.SprintLaps+"/"+f3Stop.FeatureLaps+" 圈"):(t.LocalMod?"Mod":t.Kind=="mod"?"模组":"官方");
-            Theme.Draw(e.Graphics,subBadge,Theme.Face(8f),race!=null?(race.SprintHour>0?Theme.Hot:Theme.Dim):showF3?Theme.Hot:(t.LocalMod?Theme.Online:Theme.Muted),312,e.Bounds.Y+23,96,17,true);
+            string subBadge=race!=null?(race.SprintHour>0?"冲刺 + 正赛":"正赛 "+race.Laps+" 圈"):showF3?(f3Stop.SprintLaps+"/"+f3Stop.FeatureLaps+" 圈"):showKs?("推荐 "+KunosStreetPacks.RecommendedLaps(mode,t.Key)+" 圈"):(t.LocalMod?"Mod":t.Kind=="mod"?"模组":"官方");
+            Theme.Draw(e.Graphics,subBadge,Theme.Face(8f),race!=null?(race.SprintHour>0?Theme.Hot:Theme.Dim):showF3?Theme.Hot:showKs?(KunosStreetPacks.IsRecommendedTrack(mode,t.Key)?Theme.Hot:Theme.Dim):(t.LocalMod?Theme.Online:Theme.Muted),312,e.Bounds.Y+23,96,17,true);
         };
 
         // Right pane: Graphical Track Detail Card with Flag + Metric Tiles + Tags
@@ -529,6 +536,10 @@ internal sealed class CourseDialog:Form{
             }
             yield break;
         }
+        if(cat==KunosStreetPacks.Filter){
+            if(!onlyMod)foreach(var t in KunosStreetPacks.ResolvedCircuits(mode,humans))yield return t;
+            yield break;
+        }
         foreach(var t in TrackData.All){
             if(!t.LocalMod&&t.Kind=="mod"&&t.Key==TrackData.Default("silverstone")&&mode!="silverstone"&&!GroupStore.IsDynamic(mode))continue;
             if(onlyMod&&!t.LocalMod)continue;
@@ -575,10 +586,13 @@ internal sealed class CourseDialog:Form{
                 sm==2?matched.OrderByDescending(t=>t.Meters).ThenBy(t=>t.FullName,StringComparer.OrdinalIgnoreCase):
                 sm==3?matched.OrderBy(t=>t.FullName,StringComparer.OrdinalIgnoreCase):
                 f3Cal?matched.OrderBy(t=>F3Pack.CalendarOrder(t.Key)):
+                KunosView?matched.OrderBy(t=>KunosStreetPacks.TrackOrder(mode,t.Key)):
                 (IEnumerable<TrackData>)matched;
             foreach(var t in ordered)list.Items.Add(t);
             if(list.Items.Count>0)list.SelectedIndex=start!=null&&list.Items.Contains(start)?list.Items.IndexOf(start):0;
-            count.Text=F1View?"F1 2027    ·    "+list.Items.Count+" / 24 站    ·    "+matched.Count(t=>F1Calendar.Find(t.Key).SprintHour>0)+" 个冲刺周末    ·    赛道当地时间":list.Items.Count+" / "+TrackData.All.Count+" 个布局";
+            count.Text=F1View?"F1 2027    ·    "+list.Items.Count+" / 24 站    ·    "+matched.Count(t=>F1Calendar.Find(t.Key).SprintHour>0)+" 个冲刺周末    ·    赛道当地时间":
+                KunosView?"Kunos 原厂巡礼    ·    "+list.Items.Count+" 个官方原版环赛布局":
+                list.Items.Count+" / "+TrackData.All.Count+" 个布局";
         }finally{list.EndUpdate();searching=false;rail.Sync();}
         UpdateChoice();
     }
@@ -631,7 +645,9 @@ internal sealed class CourseDialog:Form{
             }
             tip.SetToolTip(key,null);
             var f3=mode==F3Pack.GroupId||catBox.SelectedIndex==1?F3Pack.FindStop(Selected.Key):null;
-            key.Text=(f3!=null?f3.Code+" · "+f3.Subtitle+" · 推荐冲刺 "+f3.SprintLaps+" 圈 / 主赛 "+f3.FeatureLaps+" 圈\r\n":"")
+            var ks=f3==null&&(KunosView||KunosStreetPacks.IsPack(mode))?KunosStreetPacks.FindCircuit(Selected.Key):null;
+            key.Text=(f3!=null?f3.Code+" · "+f3.Subtitle+" · 推荐冲刺 "+f3.SprintLaps+" 圈 / 主赛 "+f3.FeatureLaps+" 圈\r\n":
+                ks!=null?KunosStreetPacks.BadgeFor(mode,Selected.Key)+" · "+ks.Subtitle+" · 推荐 "+KunosStreetPacks.RecommendedLaps(mode,Selected.Key)+" 圈\r\n":"")
                 +Selected.Key+(Selected.LocalMod?" · Mod 自动烘焙":"")+(string.IsNullOrEmpty(Selected.Author)?"":" · "+Selected.Author);
 
             if(Selected.Tags!=null){

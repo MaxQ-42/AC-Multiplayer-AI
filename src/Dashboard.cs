@@ -162,6 +162,9 @@ partial class Dashboard:Form{
             else if(Id==F3Pack.GroupId){
                 var stop=F3Pack.FindStop(t.Key);
                 if(stop!=null)Notify("FIA F3 "+stop.Code+" "+stop.Title+" · 推荐冲刺赛 "+stop.SprintLaps+" 圈 / 主赛 "+stop.FeatureLaps+" 圈");
+            }else if(KunosStreetPacks.IsPack(Id)){
+                var kc=KunosStreetPacks.FindCircuit(t.Key);
+                if(kc!=null)Notify("Kunos 原厂 · "+t.FullName+" · 推荐 "+KunosStreetPacks.RecommendedLaps(Id,t.Key)+" 圈");
             }
         }
     }
@@ -1553,6 +1556,14 @@ partial class Dashboard:Form{
                 using(var shot=new Bitmap(f3Picker.Width,f3Picker.Height)){f3Picker.DrawToBitmap(shot,new Rectangle(0,0,shot.Width,shot.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tracks_f3.png"));}
                 f3Picker.Close();
             }
+            using(var ksPicker=new CourseDialog(TrackData.Find(KunosStreetPacks.DefaultTrackKey("ks_super"))??TrackData.All[0],"ks_super",2)){
+                ksPicker.StartPosition=FormStartPosition.Manual;ksPicker.Location=new Point(-12000,-12000);ksPicker.Show();Application.DoEvents();
+                WaitPreview(()=>ksPicker.PreviewReady);
+                using(var shot=new Bitmap(ksPicker.Width,ksPicker.Height)){ksPicker.DrawToBitmap(shot,new Rectangle(0,0,ksPicker.Width,ksPicker.Height));shot.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tracks_kunos.png"));}
+                ksPicker.Close();
+            }
+            int ksIdx=Array.FindIndex(groupList,g=>g.id=="ks_super");
+            if(ksIdx>=0){venue=ksIdx;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("ks_super");}
             venue=6;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("freeGroup");
             int f3Idx=Array.FindIndex(groupList,g=>g.id==F3Pack.GroupId);
             if(f3Idx>=0){venue=f3Idx;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("f3_2026");}

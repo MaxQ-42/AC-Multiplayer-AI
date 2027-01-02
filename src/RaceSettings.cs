@@ -248,6 +248,7 @@ public partial class RaceSettings {
     public static string Profile(string id){return Path.Combine(Root,"profiles",id+".json");}
     public static RaceSettings Defaults(string id){
         if(id==F1Calendar.GroupId)return F1Calendar.Defaults();
+        if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.BuildDefaults(id);
         if(id==F3Pack.GroupId)return F3Pack.BuildDefaults();
         var cfg=new RaceSettings();if(id.StartsWith("nls")||id=="tcr")cfg["Grace"]=600;
         string p=Path.Combine(Root,"比赛设置.ini");
@@ -424,6 +425,7 @@ public static class ProfileSync {
         if(name.Equals("custom-groups.json",StringComparison.OrdinalIgnoreCase))return true;
         if(name.Equals("free.json",StringComparison.OrdinalIgnoreCase))return true;
         if(name.Equals(F1Calendar.GroupId+".json",StringComparison.OrdinalIgnoreCase))return true;
+        if(KunosStreetPacks.IsProfileFileName(name))return true;
         if(name.Equals(F3Pack.GroupId+".json",StringComparison.OrdinalIgnoreCase))return true;
         if(RaceSettings.ids.Any(id=>name.Equals(id+".json",StringComparison.OrdinalIgnoreCase)))return true;
         return Regex.IsMatch(name,@"^custom_[a-z0-9_]{2,32}\.json$",RegexOptions.IgnoreCase);

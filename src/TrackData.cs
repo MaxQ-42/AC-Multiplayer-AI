@@ -46,6 +46,7 @@ public sealed class TrackData{
     }
     public static string Default(string id){
         if(id==F1Calendar.GroupId)return F1Calendar.DefaultTrack();
+        if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.DefaultTrackKey(id);
         if(id==F3Pack.GroupId)return F3Pack.DefaultTrackKey();
         int idx=Array.IndexOf(RaceSettings.ids,id);
         if(idx>=0&&idx<RaceSettings.tracks.Length)return RaceSettings.tracks[idx];

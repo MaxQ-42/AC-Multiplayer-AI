@@ -113,6 +113,7 @@ partial class Garage{
             return pool.OrderBy(k=>drivers.Count(x=>x==k)).ToArray();
         }
         if(id==F1Calendar.GroupId)return F1Calendar.AvailableCars();
+        if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.AvailableCars(id);
         if(GroupStore.IsDynamic(id)){
             var custom=GroupStore.Find(id);
             if(custom!=null&&custom.cars!=null&&custom.cars.Length>0){
