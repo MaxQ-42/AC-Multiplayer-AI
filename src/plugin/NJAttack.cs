@@ -99,15 +99,10 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
                (bool)passed.Invoke(car,new object[]{false})!)continue;
             // Do not make the other car lift to manufacture an overtake.
             float closing=car.CurrentSpeed-leadSpeed;
-            float wake=NJFormation.TyreResponse.Wake[id];
-            bool fasterCar=false;
-            if(car.EntryCar.RaceVehicleProfile is {} ownP&&leadAi?.EntryCar.RaceVehicleProfile is {} leadP&&
-               ownP.MassKg>100&&leadP.MassKg>100)
-                fasterCar=ownP.PowerKw/ownP.MassKg>leadP.PowerKw/leadP.MassKg*1.03f;
-            bool draftAttack=dist<=19.5f&&closing>=-.10f&&(wake>=.28f||fasterCar);
-            if(!draftAttack&&(closing<.70f||dist>Math.Min(51,10+closing*(4+3.7f*aggression))))continue;
-            float effClosing=draftAttack?Math.Max(closing,1.5f):closing;
-            float ahead=ClearDistance(car.CurrentSpeed,effClosing,dist,aggression);
+            // Sustained slipstream passes run before physics in GridRelease.
+            // A separate native request must have enough measured closing speed.
+            if(closing<.70f||dist>Math.Min(51,10+closing*(4+3.7f*aggression)))continue;
+            float ahead=ClearDistance(car.CurrentSpeed,closing,dist,aggression);
             if(!float.IsFinite(ahead)||(bool)line.Invoke(car,new object?[]{ahead,null})!)continue;
             requested++;
             if((bool)begin.Invoke(car,new object[]{obs,false})!){

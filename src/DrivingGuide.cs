@@ -23,19 +23,20 @@ internal static class DrivingGuide {
         var brake=Read(a,"PEDALS","BRAKE_HINT",-1,.45,1.35);
         var trail=Read(a,"PEDALS","TRAIL_HINT",.75,0,1.5);
         var aero=Read(a,"PHYSICS_HINTS","AERO_HINT",1,.2,1.5);
+        // Gearbox times are milliseconds, gas cut hints are seconds. A
+        // zero-duration gearbox and a single-speed drive need no extra lift.
+        var gearbox=Read(d,"GEARBOX","CHANGE_UP_TIME",-1,0,1000);
         var cut=Read(a,"GEARS","GAS_CUTOFF_TIME",0,0,.6);
-        double drvUp=Read(d,"GEARBOX","CHANGE_UP_TIME",0,0,600);
-        if(drvUp>=15)cut=Math.Min(.24,drvUp*.001);
+        if(gearbox>=0)cut=gearbox*.001;
         else if(cut<=.001){
             cut=Read(d,"AUTO_SHIFTER","GAS_CUTOFF_TIME",0,0,.6);
-            if(cut<=.001){
-                double msCut=Read(d,"GEARBOX","AUTO_CUTOFF_TIME",0,0,600);
-                if(msCut>=15)cut=Math.Min(.24,msCut*.001);
-            }
-        }else cut=Math.Min(.24,cut*.5);
+            if(cut<=.001)cut=Read(d,"GEARBOX","AUTO_CUTOFF_TIME",0,0,600)*.001;
+        }
+        if(Read(d,"GEARS","COUNT",0,0,16)==1)cut=0;
+        cut=Math.Min(.45,cut);
         var lateral=Read(t,"FRONT","DY_REF",Read(t,"FRONT","DY0",0,.65,3.5),.65,3.5);
         var drive=Regex.Match(d,@"(?im)^[ \t]*TYPE[ \t]*=[ \t]*(FWD|RWD|AWD2?)\b").Groups[1].Value.ToUpperInvariant();
-        if(brake<0&&up==0&&lateral==0)return;
+        if(brake<0&&up==0&&lateral==0&&cut==0)return;
         // Never import ULTRA_GRIP, power or aero coefficients.
         sb.AppendFormat(Inv,"D|{0}|{1:0.####}|{2:0.####}|{3:0.####}|{4:0.####}|{5:0}|{6:0.####}|{7}\n",
                         model,brake<0?.95:brake,trail,aero,lateral,up,cut,drive);

@@ -129,7 +129,7 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,Session
                 try{guide.Apply(active,sessions.ServerTimeMilliseconds);}
                 catch(Exception ex){guide.Close();guide=null;NJAttack.Attack.Drivers=null;Log.Warning(ex,"[Driver] restored original planner");}
             }
-            tyres?.MeasureWake(active,manager);
+            tyres?.MeasureWake(active,manager,sessions.ServerTimeMilliseconds,sessions.CurrentSession);
             foreach(var ai in active){
                 var car=ai.EntryCar;
                 if(!car.AiControlled||physics==null||!physics.TryGetBotState(car.SessionId,out var state))continue;
@@ -176,8 +176,14 @@ internal sealed class TyreResponse : IDisposable {
         public object? record;
         public Vector3 velocity,location;
         public int recovery;
-        public float throttle,dragRelief;
+        public float throttle,dragRelief,drag,blend,pedal;
+        public AiState? owner;
         public bool ready;
+        public uint lap;
+        public float seconds,peak,top,dragSaved,cutTime;
+        public int upshifts;
+        public int previousGear;
+        public SessionState? session;
     }
     readonly Sample[] pass=Enumerable.Range(0,256).Select(_=>new Sample()).ToArray();
     static Func<object,T> Read<T>(Type type,string name){
@@ -216,49 +222,78 @@ internal sealed class TyreResponse : IDisposable {
             foreach(object obj in bodies.Values){
                 var mem=pass[id(obj)];
                 mem.ready=false;
-                if(!bot(obj)||held(obj)||wheels(obj)<3){mem.throttle=0;drivers?[id(obj)]?.Reset();continue;}
+                if(!bot(obj)||held(obj)||wheels(obj)<3){mem.throttle=mem.blend=mem.pedal=0;drivers?[id(obj)]?.Reset();continue;}
                 var body=sim.Bodies[handle(obj)];
                 mem.record=obj;mem.velocity=body.Velocity.Linear;
                 mem.location=body.Pose.Position;mem.recovery=recovery(obj);mem.ready=true;
             }
         }catch(Exception ex){Fault(ex);}
     }
-    // Model AC-like aerodynamic slipstream drag relief against the car's own
-    // aero drag term (active in all physics modes). Zero adjustment when solo.
-    public void MeasureWake(List<AiState> cars,EntryCarManager manager){
+    // Relative position along the mean heading of the two cars. A chord
+    // measured against just one tangent invents a lane change on long arcs.
+    internal static bool Relative(Vector3 f,Vector3 r,Vector3 other,out float along,out float across){
+        float speed=other.Length();
+        along=across=0;
+        if(!(speed>2)||!float.IsFinite(speed)||Vector3.Dot(f,other)<speed*.89f)return false;
+        var axis=Vector3.Normalize(f+other/speed);
+        along=Vector3.Dot(r,axis);
+        across=(r-along*axis).Length();
+        return float.IsFinite(along+across);
+    }
+    long previous;
+    public void MeasureWake(List<AiState> cars,EntryCarManager manager,long now,SessionState? race){
+        float dt=Math.Clamp((now-previous)*.001f,.001f,.1f);previous=now;
         foreach(var ai in cars){
             byte sid=ai.EntryCar.SessionId;
-            var mem=pass[sid];mem.dragRelief=0;Wake[sid]=0;
-            if(NJAttack.Attack.FormationActive||!mem.ready||ai.CurrentSpeed<26||
-                ai.EntryCar.RaceVehicleProfile is not {} profile||profile.TopSpeedMs<20||profile.MassKg<100)continue;
+            var mem=pass[sid];mem.dragRelief=mem.drag=0;Wake[sid]=0;
+            uint lap=0;
+            if(race?.Results!=null&&race.Results.TryGetValue(sid,out var result))lap=result.NumLaps;
+            bool reset=mem.owner!=ai||mem.session!=race;
+            if(reset||mem.lap!=lap){
+                if(!reset&&lap>mem.lap)
+                    Log.Information("[Tow] bot {Id} lap {Lap}, peak {Top:F1} km/h, effective draft {Seconds:F2} s, peak relief {Peak:F2} m/s2, integrated relief {Saved:F2} m/s, upshifts {Ups}, torque cut {Cut:F3} s",
+                        sid,lap,mem.top*3.6f,mem.seconds,mem.peak,mem.dragSaved,mem.upshifts,mem.cutTime);
+                mem.lap=lap;mem.session=race;mem.owner=ai;
+                mem.seconds=mem.peak=mem.top=mem.dragSaved=mem.cutTime=0;mem.upshifts=0;
+                if(reset){mem.blend=mem.pedal=0;mem.previousGear=0;}
+            }
+            if(NJAttack.Attack.FormationActive||!mem.ready||
+                ai.EntryCar.RaceVehicleProfile is not {} profile||profile.TopSpeedMs<12||profile.MassKg<100||
+                ai.EntryCar.GetRaceControlMode()!=RaceControlBotControlMode.Automatic){mem.blend=0;continue;}
+            float speed=ai.CurrentSpeed,top=profile.TopSpeedMs;
+            if(!float.IsFinite(speed)||speed<2){mem.blend=0;continue;}
+            // Use the same wheel efficiency, drag law and low-speed blend as RaceBotVehicleDynamics.
+            mem.drag=profile.PowerKw*820*speed*speed/(profile.MassKg*top*top*top)*Math.Clamp((speed-27.778f)*.1f,0,1);
+            if(mem.previousGear>=2&&ai.Status.Gear==mem.previousGear+1)mem.upshifts++;
+            mem.previousGear=ai.Status.Gear;
+            mem.top=Math.Max(mem.top,speed);
+            ai.Status.Gas=(byte)Math.Clamp((int)MathF.Round(mem.pedal*255),0,255);
             var p=ai.Status.Position;var v=ai.Status.Velocity;
-            if(v.LengthSquared()<676||Math.Abs(ai.SteeringAngleRadians)>.08f)continue;
+            if(speed<24||v.LengthSquared()<400||Math.Abs(ai.SteeringAngleRadians)>.09f){mem.blend=0;continue;}
             var forward=Vector3.Normalize(v);
-            float reach=Math.Clamp(22f+ai.CurrentSpeed*.55f,26f,68f);
+            float reach=Math.Clamp(14f+speed*1.05f,36f,110f);
             float best=0,second=0;
-            void Consider(Vector3 at,Vector3 speed){
-                var diff=at-p;
-                float d=Vector3.Dot(diff,forward);
-                if(d<5.5f||d>=reach||Vector3.Dot(speed,forward)<ai.CurrentSpeed-10f)return;
-                float side=(diff-d*forward).Length();
-                if(side>=2.45f)return;
-                float u=side/2.45f;
-                float lat=1f-u*u;
-                float lon=MathF.Pow(Math.Clamp((reach-d)/Math.Max(12f,reach-8f),0f,1f),.85f);
-                float cover=lat*lon;
+            void Consider(Vector3 at,Vector3 velocity){
+                var r=at-p;
+                if(r.LengthSquared()>reach*reach||!Relative(forward,r,velocity,out var d,out var side)||
+                   d<4.6f||d>=reach||velocity.Length()<speed*.72f)return;
+                float width=Math.Min(3.1f,2.05f+.012f*d);
+                if(side>=width)return;
+                float u=side/width;
+                float lon=Math.Clamp((reach-d)/(reach-6f),0,1);
+                float cover=(1-u*u)*lon*lon*(1+.65f*(1-lon));
                 if(cover>best){second=best;best=cover;}
                 else if(cover>second)second=cover;
             }
-            foreach(var other in cars)if(other!=ai)Consider(other.Status.Position,other.Status.Velocity);
+            foreach(var other in cars)if(other!=ai&&other.Initialized)Consider(other.Status.Position,other.Status.Velocity);
             foreach(var other in manager.EntryCars)
                 if(!other.AiControlled&&other.Client?.HasSentFirstUpdate==true&&!other.IsSpectator)
                     Consider(other.Status.Position,other.Status.Velocity);
-            float total=Math.Min(1.15f,best+.25f*second);
-            Wake[sid]=total;
-            if(total<=.01f)continue;
-            float top=profile.TopSpeedMs;
-            float drag=profile.PowerKw*820*ai.CurrentSpeed*ai.CurrentSpeed/(profile.MassKg*top*top*top);
-            mem.dragRelief=Math.Min(1.45f,drag*.30f*total);
+            float total=Math.Min(1,best+.18f*second);
+            // No wake energy stored after pulling out or overtaking the leader.
+            mem.blend=total<=0?0:mem.blend+(total-mem.blend)*Math.Min(1,dt/.12f);
+            Wake[sid]=mem.blend;
+            mem.dragRelief=mem.drag*.32f*mem.blend;
         }
     }
     void Forces(float dt,BepuUtilities.IThreadDispatcher? dispatcher){
@@ -283,9 +318,27 @@ internal sealed class TyreResponse : IDisposable {
                 right=Vector3.Normalize(right);
                 var driver=drivers?[id(obj)];
                 float pedal=driver?.Pedal(v,dt)??1;
-                float wake=drive>=-.05f&&cmd.TargetSpeed>=v-.15f?mem.dragRelief*pedal:0;
+                float allowed=Math.Max(0,(cmd.TargetSpeed-v)/dt);
+                float wake=drive>=-.02f&&cmd.TargetSpeed>v?Math.Min(mem.dragRelief,allowed):0;
+                // A shift interrupts engine torque. Aero drag still acts when torque is cut.
+                float output=drive;
+                mem.pedal=0;
+                if(drive>=0&&cmd.TargetSpeed>v&&!NJAttack.Attack.FormationActive){
+                    float engine=drive+mem.drag;
+                    if(mem.owner?.EntryCar.RaceVehicleProfile is {} p&&mem.drag>0&&v>38){
+                        // The native target follower falls back to launch acceleration
+                        // if the requested increment is less than one physics step.
+                        engine=Math.Min(engine,p.PowerKw*820f/(p.MassKg*v));
+                    }
+                    output=Math.Min(drive+allowed,engine*pedal-mem.drag+wake);
+                    mem.pedal=pedal;
+                    if(wake>0.005f){
+                        mem.seconds+=dt;mem.peak=Math.Max(mem.peak,wake);mem.dragSaved+=wake*dt;
+                    }
+                    if(driver!=null)mem.cutTime+=driver.CutFraction*dt;
+                }
                 if(!advanced){
-                    float adjust=(drive>0?(pedal-1)*drive:0)+wake;
+                    float adjust=output-drive;
                     if(Math.Abs(adjust)>1e-4f)b.ApplyLinearImpulse(fwd*(adjust*dt*kg));
                     continue;
                 }
@@ -306,9 +359,9 @@ internal sealed class TyreResponse : IDisposable {
                 }
                 // Throttle torque may rise gradually after a lift. Never add
                 // power, prolong throttle, or delay the planner's braking.
-                float torque=drive>0?Math.Min(drive*pedal,mem.throttle+dt*28f):drive;
+                float torque=output>0?Math.Min(output,mem.throttle+dt*28f):output;
                 mem.throttle=Math.Max(0,torque);
-                var delta=right*restitution+fwd*((torque-drive+wake)*dt)*Math.Clamp((v-2)/4,0,1);
+                var delta=right*restitution+fwd*((torque-drive)*dt)*Math.Clamp((v-2)/4,0,1);
                 float ay=Math.Clamp((current+restitution-prev)/dt,-grip,grip);
                 // Apply the contact-patch moment to the chassis, allowing the
                 // existing four wheel springs and dampers to accept the load.
@@ -1230,26 +1283,30 @@ internal sealed class DriverGuide {
         public Plan Route=null!;
         public Inputs Data=null!;
         public int Gear=-1;
+        internal float CutFraction;
         public float Shift,Wait,Throttle,Load,NormalBrake,Cushion,Lift;
         public bool Available,StartChecked,Bend;
         public float Lane,PreviousRun;
-        public float[] ShiftMs=Array.Empty<float>();
+
         internal void Reset(){Gear=-1;Shift=Wait=Load=Throttle=0;Available=false;}
-        // Cap only the positive torque requested by the automatic driver.
-        // No braking, speed setting, catch-up, drag relief or extra engine force.
+        // Follow the same actual gear transition sent to the driver over the network.
+        // Ignore downshifts, standing launches, grid placement and gear skips.
         internal float Pedal(float v,float dt){
+            CutFraction=0;
             if(!Available||v<6||NJAttack.Attack.FormationActive){Gear=-1;Shift=Wait=0;Throttle=1;return 1;}
-            int g=0;
-            while(g<ShiftMs.Length&&v>=ShiftMs[g])g++;
-            if(Gear>=0&&g<Gear&&v>.94f*ShiftMs[Gear-1])g=Gear;
-            if(Gear>=0&&g==Gear+1&&Wait<=0){Shift=Data.Cut>.005f?Math.Clamp(Data.Cut*.85f,.02f,.16f):0f;Wait=.50f;}
+            int g=State.Status.Gear;
+            if(Gear>=2&&g==Gear+1&&Wait<=0&&Data.Cut>.001f){
+                Shift=Math.Clamp(Data.Cut,.01f,.45f);
+                Wait=Shift+.12f;
+            }
             Gear=g;Wait=Math.Max(0,Wait-dt);
             float demand=Data.Drive=="FWD"?.52f:Data.Drive.StartsWith("AWD",StringComparison.Ordinal)?.22f:.36f;
             float expert=Math.Clamp((State.EntryCar.RaceDifficulty-.88f)/.12f,0,1);
             float request=1-demand*Math.Clamp((Load-.48f-.16f*expert)/(.52f-.16f*expert),0,1);
-            request=Math.Min(request,1-Lift);if(Shift>0){request=Math.Min(request,.15f);Shift=Math.Max(0,Shift-dt);}
+            request=Math.Min(request,1-Lift);
+            float cut=CutFraction=Math.Clamp(Shift/dt,0,1);Shift=Math.Max(0,Shift-dt);
             Throttle=Math.Clamp(request,Throttle-dt*24,Throttle+dt*(8+5*expert));
-            return Math.Clamp(Throttle,0,1);
+            return Math.Clamp(Throttle*(1-cut),0,1);
         }
     }
     readonly Driver?[] slots=new Driver?[256];
@@ -1529,10 +1586,6 @@ internal sealed class DriverGuide {
                 var key=(layout,inputs,grip);
                 if(!saved.TryGetValue(key,out var plan))saved[key]=plan=Build(ai,layout,inputs,grip);
                 driver=new Driver { State=ai,Original=layout,Route=plan,Data=inputs,NormalBrake=car.AiDeceleration };
-                if(vehicle.GearRpmPerKph is {Length:>1} rpm&&inputs.Up>vehicle.EngineIdleRpm&&inputs.Up<=vehicle.EngineMaxRpm*1.02f){
-                    var speeds=rpm.Take(rpm.Length-1).Select(x=>inputs.Up/(x*3.6f)).ToArray();
-                    if(speeds.All(x=>x>4&&x<160)&&speeds.Zip(speeds.Skip(1),(a,b)=>a<b).All(x=>x))driver.ShiftMs=speeds;
-                }
                 slots[id]=driver;
                 ai.ConfigureRace(plan.Layout);
             }
@@ -1838,9 +1891,9 @@ internal sealed class PrivateRoomLocation : AssettoServer.Server.GeoParams.IGeoP
 
 // The first rows used to propagate the slowest queued car's target speed back
 // through both files. Use measured closing speed and the actual lane instead.
-// This only opens the throttle. The stock track preview, drivetrain and tyre
-// solver still set the absolute speed, acceleration and braking limits.
-internal sealed class GridRelease(ACServer server,EntryCarManager manager,SessionManager sessions):IHostedService {
+// Steering requests and speed targets go through the stock solver. No
+// placement, contact edits, position-based pace scaling or power changes.
+internal sealed class GridRelease(ACServer server,EntryCarManager manager,SessionManager sessions,RaceBotPhysicsWorld? physics=null):IHostedService {
     // Read an independent preview. The server's obstacle worker owns its own
     // mutable path and junction cursor. Never call it from a physics callback.
     [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_spline")]
@@ -1854,155 +1907,355 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
     [UnsafeAccessor(UnsafeAccessorKind.Method,Name="CrestSpeedSquared")]
     static extern float Crest(RaceSplineLayout layout,int at);
     readonly bool standing=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|')[3]=="0";
-    readonly bool daytona=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|')[10]=="1"&&Banking.MatchesCourse();
-    readonly float[] normal=new float[256],push=new float[256];
+
+    readonly float[] normal=new float[256];
     readonly long[] refresh=new long[256];
-    static float Plan(float exit,float grip,float length,float brake,float effort){
-        float margin=.95f+effort*.011f;
+    static float Plan(float exit,float grip,float length,float brake){
+        const float margin=.95f;
         float bound=grip*margin*margin;
         if(exit>=bound)return bound;
         float use=exit/grip;
         float available=MathF.Sqrt(Math.Max(0,1-use*use));
-        float decel=Math.Min(.85f+effort*.028f,available)*brake;
-        return Math.Min(bound,exit+2*length*decel/(1.10f-effort*.033f));
+        float decel=Math.Min(.85f,available)*brake;
+        return Math.Min(bound,exit+2*length*decel/1.10f);
     }
-    static (float normal,float fast) Preview(AiState ai,float effort){
-        if(Layout(ai) is not {} layout||layout.IsPointToPoint)return (0,0);
+    static float Preview(AiState ai){
+        if(Layout(ai) is not {} layout||layout.IsPointToPoint)return 0;
         var points=Spline(ai).Points;
         var car=ai.EntryCar;
         float off=Math.Max(Math.Abs(ai.PhysicalLateralOffsetMeters),Math.Abs(Aim(ai)));
         float v=ai.CurrentSpeed,brake=car.AiDeceleration;
-        if(!(brake>1&&brake<=40))return (0,0);
+        if(!(brake>1&&brake<=40))return 0;
         float horizon=v*v/(1.54f*brake)+22;
         int j=ai.CurrentSplinePointId,count=0;
         Span<(float grip,float length)> path=stackalloc (float,float)[384];
         while(horizon>=0&&count<path.Length){
-            if((uint)j>=points.Length)return (0,0);
+            if((uint)j>=points.Length)return 0;
             ref readonly var p=ref points[j];
             float r=Radius(layout,j,p.Radius);
-            if(!(r>0&&p.Length>0)||p.JunctionStartId>=0)return (0,0);
+            if(!(r>0&&p.Length>0)||p.JunctionStartId>=0)return 0;
             float grip=Math.Min(Crest(layout,j),9.81f*car.AiCorneringSpeedFactor*(r-Math.Min(off,r*.5f)));
-            if(!(grip>0))return (0,0);
+            if(!(grip>0))return 0;
             path[count++]=(grip,p.Length);
             horizon-=p.Length;j=p.NextId;
         }
-        if(horizon>=0)return (0,0);
-        float a=float.PositiveInfinity,b=a,k=RaceBotMath.PaceFactor(car.RaceDifficulty);
+        if(horizon>=0)return 0;
+        float a=float.PositiveInfinity,k=RaceBotMath.PaceFactor(car.RaceDifficulty);
         while(count>0){
             var p=path[--count];
-            a=Plan(a,p.grip,p.length,brake,0);
-            b=Plan(b,p.grip,p.length,brake,effort);
+            a=Plan(a,p.grip,p.length,brake);
         }
-        return (MathF.Sqrt(a)*k,MathF.Sqrt(b)*k);
+        return MathF.Sqrt(a)*k;
     }
-    // Allow natural straight-line drafting instead of lifting at ~31 m, and
-    // prevent false-positive BrakingQueue waves when a moving car ahead is
-    // 25-45 m away entering a normal corner. Strictly obeys corner braking
-    // preview and true relative stopping distance.
+
+    // The built-in moving pass veto compares the elevations at opposite
+    // edges as if the road were flat. Check the actual cross slope and
+    // contiguous surface in short strips for a sustained, high-speed run.
+    [UnsafeAccessor(UnsafeAccessorKind.Method,Name="TryGetTrackSurface")]
+    static extern bool Surface(RaceBotPhysicsWorld world,Vector3 p,out float y,out Vector3 n,bool physical);
+    [UnsafeAccessor(UnsafeAccessorKind.Method,Name="HasReliableTrackSurface")]
+    static extern bool Clear(RaceBotPhysicsWorld world,Vector3 edge,float tolerance,bool physical,Vector3? line,float reserve);
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_lateralOffsetMeters")]
+    static extern ref float Command(AiState ai);
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_passCooldownUntil")]
+    static extern ref long Cooldown(AiState ai);
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_gridLineMergePending")]
+    static extern ref bool Merging(AiState ai);
+
+    sealed class Run {
+        internal AiState? lead;
+        internal float lane,origin,bias;
+        internal long started,check,retry;
+        internal bool returning,fallBack;
+    }
+    readonly Run[] run=Enumerable.Range(0,256).Select(_=>new Run()).ToArray();
+    readonly bool attackEnabled=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|')[4]=="1";
+    readonly Dictionary<(int,int),bool> pavement=new();
+    long lastLane,green;
+    readonly AiState?[] opponent=new AiState?[256];
+    readonly float[] lanePlan=new float[256];
+    static float SpeedRatio(AiState a,AiState b){
+        var p=a.EntryCar.RaceVehicleProfile;var q=b.EntryCar.RaceVehicleProfile;
+        return p!=null&&q!=null&&p.MassKg>0&&q.PowerKw>0?p.PowerKw*q.MassKg/(q.PowerKw*p.MassKg):1;
+    }
+    bool Solid(AiState ai,int j,float end){
+        if(physics==null)return false;
+        int bin=(int)MathF.CopySign(MathF.Ceiling(Math.Abs(end)*4),end);
+        if(pavement.TryGetValue((j,bin),out bool ok))return ok;
+        var pts=Spline(ai).Points;ref readonly var pt=ref pts[j];
+        if((uint)pt.NextId>=pts.Length)return false;
+        var r=Vector3.Cross(Vector3.UnitY,pts[pt.NextId].Position-pt.Position);
+        if(r.LengthSquared()<.01f)return false;
+        r=Vector3.Normalize(r);
+        var start=pt.Position;
+        if(!Surface(physics,start,out float y,out var n,true)||n.Y<.73f||Math.Abs(start.Y-y)>1.0f)return false;
+        start.Y=y;
+        float extent=bin*.25f;
+        int strips=Math.Clamp((int)MathF.Ceiling(Math.Abs(extent)*Math.Max(.25f,Math.Abs(Vector3.Dot(r,n))/n.Y/.20f)),1,24);
+        float dx=extent/strips;
+        for(int i=0;i<strips;i++){
+            var next=start+dx*r;
+            next.Y-=dx*Vector3.Dot(r,n)/n.Y;
+            if(!Surface(physics,next,out float h,out var m,true)||m.Y<.73f||
+                Math.Abs(next.Y-h)>.15f||Vector3.Dot(n,m)<.975f||
+                !Clear(physics,next,.18f,true,start,.24f))return pavement[(j,bin)]=false;
+            next.Y=h;n=m;start=next;
+        }
+        return pavement[(j,bin)]=true;
+    }
+    // Distance until either the lane ends or we need to brake. Use native
+    // spline widths, car width, grip, crest and surface data for each layout.
+    float Room(AiState ai,float lane,float until,out float shift){
+        shift=0;
+        if(physics==null||Layout(ai) is not {} layout||layout.IsPointToPoint)return 0;
+        var pts=Spline(ai).Points;
+        float width=physics.GetVehicleHalfWidthMeters(ai.EntryCar.Model);
+        float margin=width+.28f;
+        float span=Math.Abs(lane);
+        float sum=0,weight=0;
+        float speed=ai.CurrentSpeed,dist=0,next=0;
+        int j=ai.CurrentSplinePointId;
+        float g=9.81f*ai.EntryCar.AiCorneringSpeedFactor;
+        for(int i=0;i<800&&dist<until&&((uint)j<pts.Length);i++){
+            ref readonly var p=ref pts[j];
+            if(p.Length<=.02f||p.JunctionStartId>=0||p.SideLeft+p.SideRight<span+2*margin)break;
+            float r=Radius(layout,j,p.Radius)-Math.Abs(lane);
+            float v2=Math.Min(g*r*.955f,Crest(layout,j));
+            if(r<85||v2<speed*speed){
+                float brake=Math.Max(4,ai.EntryCar.AiDeceleration);
+                dist-=Math.Max(0,speed*speed-v2)/(1.47f*brake);break;
+            }
+            if(dist>=next){
+                float low=-Math.Max(0,p.SideLeft-margin)-Math.Min(lane,0);
+                float high=Math.Max(0,p.SideRight-margin)-Math.Max(lane,0);
+                if(low>high)break;
+                float shared=Math.Clamp(0,low,high);
+                float outer=shared+lane;
+                bool a=Math.Abs(outer)<.22f||Solid(ai,j,outer+MathF.CopySign(margin-.13f,outer));
+                bool b=Math.Abs(shared)<.22f||Solid(ai,j,shared+MathF.CopySign(margin-.13f,shared));
+                if(!a||!b){
+                    float safe=Math.Clamp(-lane,low,high);
+                    bool found=false;
+                    for(int n=1;n<=6;n++){
+                        shared+= (safe-shared)/(7-n);
+                        outer=shared+lane;
+                        if((Math.Abs(outer)<.20f||Solid(ai,j,outer+MathF.CopySign(margin-.13f,outer)))&&
+                           (Math.Abs(shared)<.20f||Solid(ai,j,shared+MathF.CopySign(margin-.13f,shared)))){
+                            found=true;break;
+                        }
+                    }
+                    if(!found)break;
+                }
+                float t=dist/Math.Max(16,speed);
+                if(t<1.4f){
+                    float w=Math.Max(.05f,1-Math.Abs(t-.57f)*1.3f);
+                    sum+=w*shared;weight+=w;
+                    shift=sum/weight;
+                }
+                next=dist+12;
+            }
+            dist+=p.Length;j=p.NextId;
+        }
+        return dist;
+    }
+    void PullOut(AiState ai,long ms,long now){
+        if(physics==null||!attackEnabled)return;
+        var car=ai.EntryCar;byte id=car.SessionId;
+        var move=run[id]; if(opponent[id]!=null&&move.lead==null)return;
+        float v=ai.CurrentSpeed,x=ai.PhysicalLateralOffsetMeters;
+        if(ai.IsOvertaking||v<17||Merging(ai)||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
+           ai.Status.Velocity.LengthSquared()<225){move.lead=null;return;}
+        if(move.lead==null&&(ms<move.retry||v<30||car.RaceAggression<.45f||TyreResponse.Wake[id]<.20f||
+            Math.Abs(ai.SteeringAngleRadians)>.028f||Math.Abs(x)>1.4f||ai.TargetSpeed<v-2||Cooldown(ai)>now+250))return;
+        var f=Vector3.Normalize(ai.Status.Velocity);
+        bool blocked=false;
+        foreach(var human in manager.EntryCars)
+            if(!human.AiControlled&&!human.IsSpectator&&human.Client?.HasSentFirstUpdate==true&&
+               Vector3.DistanceSquared(human.Status.Position,ai.Status.Position)<110*110)blocked=true;
+        if(move.lead==null){
+            move.retry=ms+140;
+            if(blocked||!physics.IsBotRaceObstacleEligible(id))return;
+            AiState? pick=null;float gap=40;
+            foreach(var other in active){
+                if(other==ai||!other.Initialized)continue;
+                var delta=other.Status.Position-ai.Status.Position;
+                if(delta.LengthSquared()>80*80)continue;
+                if(!TyreResponse.Relative(f,delta,other.Status.Velocity,out var d,out var side))return;
+                if(d>0&&d<gap){pick=other;gap=d;}
+                if(d> -14&&d<48&&(opponent[other.EntryCar.SessionId]!=null||(other.IsOvertaking||run[other.EntryCar.SessionId].lead!=null||side>2.2f)))return;
+            }
+            if(pick==null||gap>23||gap<6||pick.CurrentSpeed<24||pick.TargetSpeed<pick.CurrentSpeed-1.2f||
+               Math.Abs(pick.PhysicalLateralOffsetMeters)>1.05f||!physics.IsBotRaceObstacleEligible(pick.EntryCar.SessionId))return;
+            float closing=v-pick.CurrentSpeed;
+            float advantage=SpeedRatio(ai,pick)-1;
+            if(closing<.7f||closing+Math.Clamp(advantage*8,-.5f,1.0f)<(gap-6)*(Math.Abs(advantage)<.025f?.205f:.32f))return;
+            if(closing<(Math.Abs(advantage)<.025f?1.45f:2.05f)&&advantage<.035f||v<35)return;
+            float width=physics.GetVehicleHalfWidthMeters(car.Model)+physics.GetVehicleHalfWidthMeters(pick.EntryCar.Model);
+            float offset=Math.Clamp(width+1.04f,3.1f,4.1f);
+            float time=Math.Clamp((gap+9)/(closing+.32f+Math.Max(0,advantage)*6)+1.05f,5.6f,10.5f);
+            float need=(v+4)*time+50+Math.Max(0,(v*v-30*30)/(1.55f*Math.Max(5,car.AiDeceleration)));
+            float left=Room(ai,-offset,need+35,out var l),right=Room(ai,offset,need+35,out var r);
+            if(Math.Max(left,right)<need)return;
+            bool negative=left>right||left==right&&Math.Abs(l)<Math.Abs(r);
+            if(left>=need&&right>=need&&Math.Abs(advantage)<.025f){
+                // On a sweep prefer the shorter, unobstructed path.
+                var pts=Spline(ai).Points;
+                ref readonly var pt=ref pts[ai.CurrentSplinePointId];
+                var axis=Vector3.Cross(Vector3.UnitY,f);
+                if((uint)pt.NextId<pts.Length)negative=Vector3.Dot(axis,pts[pt.NextId].Position-pt.Position)<0;
+            }
+            move.lane=negative?-offset:offset;
+            move.bias=negative?l:r;
+            move.fallBack=false;
+            move.lead=pick;move.origin=gap;move.started=ms;move.returning=false;move.check=ms+130;
+            Log.Debug("[Draft] {Car} pulls out from {Front} at {Gap:F1}m, closing {Delta:F2}m/s, offset {Lane:F2}",id,pick.EntryCar.SessionId,gap,closing,move.lane);
+        }
+        var lead=move.lead;
+        if(!lead.Initialized||!active.Contains(lead)||!lead.EntryCar.AiControlled||lead.EntryCar.GetRaceControlMode()!=RaceControlBotControlMode.Automatic){
+            move.lead=null;move.retry=ms+1400;return;
+        }
+        float along=Vector3.Dot(f,lead.Status.Position-ai.Status.Position);
+        if(ms>=move.check&&!move.returning){
+            move.check=ms+120;
+            float room=Room(ai,move.lane,v*4.8f,out var shift);
+            move.bias=shift;
+            bool finished=along< -10;
+            bool stalled=(ms-move.started>2600&&along>move.origin-1.2f)||(ms-move.started>8500&&along>5);
+            if((room<v*3.1f&&along>1.5f)||stalled||blocked)move.fallBack=true;
+            bool crowded=false;
+            foreach(var other in active){
+                if(other==ai||!other.Initialized)continue;
+                var delta=other.Status.Position-ai.Status.Position;
+                float d=Vector3.Dot(delta,f);
+                if(delta.LengthSquared()>45*45)continue;
+                float future=d+(other.CurrentSpeed-v)*1.35f;
+                if(d> -7&&d<7||future> -6&&future<6&&d> -10&&d<10)crowded=true;
+            }
+            if((finished||(move.fallBack&&along>8)||room<v*1.85f||v<22)&&(!crowded||Math.Abs(along)>12)){
+                move.returning=true;
+                Log.Debug("[Draft] {Car} returning from {Front}, gap {Gap:F1}, margin {Room:F1}",id,lead.EntryCar.SessionId,along,room);
+            }
+        }
+        Cooldown(ai)=Math.Max(Cooldown(ai),now+250);
+        Cooldown(lead)=Math.Max(Cooldown(lead),now+250);
+        if(move.returning&&Math.Abs(x)<.45f){
+            Log.Debug("[Draft] {Car} merged relative to {Front} with forward advantage {Gain:F1} m",id,lead.EntryCar.SessionId,-along);
+            move.lead=null;move.retry=ms+1700;return;
+        }
+        byte front=lead.EntryCar.SessionId;
+        opponent[id]=lead;opponent[front]=ai;
+        lanePlan[id]=move.returning?0:move.lane+move.bias;
+        lanePlan[front]=move.returning?0:move.bias;
+    }
+    void GuideLane(AiState ai,float dt){
+        byte id=ai.EntryCar.SessionId;
+        if(physics==null||opponent[id]==null||ai.IsOvertaking||ai.EntryCar.GetRaceControlMode()!=RaceControlBotControlMode.Automatic)return;
+        var car=ai.EntryCar;float x=ai.PhysicalLateralOffsetMeters,v=ai.CurrentSpeed;
+        ref readonly var point=ref Spline(ai).Points[ai.CurrentSplinePointId];
+        float goal=lanePlan[id];
+        goal=RaceBotMath.ClampLaneOffset(goal,point.SideLeft,point.SideRight,physics.GetVehicleHalfWidthMeters(car.Model),.30f);
+        Aim(ai)=goal;
+        // Command only a steering target. Physics chooses the actual path.
+        Command(ai)=RaceBotMath.AdvanceReachableLaneOffset(Command(ai),goal,x,v,dt,goal==0?2f:2.45f);
+    }    // Do not launch a second, short-lived move into a braking queue.
+    // Reserve room for lower-grip cars whose stopping zone overlaps a bend.
+    void ApproachGuard(AiState ai,long now){
+        var car=ai.EntryCar;
+        if(ai.IsOvertaking||opponent[car.SessionId]!=null||Merging(ai)||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
+           car.RaceVehicleProfile is not {} profile||ai.CurrentSpeed<10||profile.LateralGripG>1.85f||
+           ai.Status.Velocity.LengthSquared()<80)return;
+        float v=ai.CurrentSpeed,brake=Math.Max(4,car.AiDeceleration);
+        var f=Vector3.Normalize(ai.Status.Velocity);
+        bool turning=Math.Abs(ai.SteeringAngleRadians)>.035f||ai.TargetSpeed<v-1.2f;
+        foreach(var other in active){
+            if(other==ai||!other.Initialized||other.CurrentSpeed<7)continue;
+            var r=other.Status.Position-ai.Status.Position;
+            if(r.LengthSquared()>58*58||!TyreResponse.Relative(f,r,other.Status.Velocity,out float gap,out float side)||
+               gap<1||gap>55||side>5.5f)continue;
+            float closing=v-other.CurrentSpeed;
+            bool slowing=other.TargetSpeed<other.CurrentSpeed-1.1f||other.Acceleration< -2;
+            if(attackEnabled&&gap<44&&(v<30||turning||slowing||other.IsOvertaking||closing<1.5f)){
+                Cooldown(ai)=Math.Max(Cooldown(ai),now+230);
+            }
+            if((!turning&&!slowing)||side>3.70f||closing<.4f||gap<4.7f)continue;
+            // Use relative energy and the lead car's speed. The stock brakes
+            // remain the actuator; an out-braking threat cannot raise speed.
+            float buffer=7+v*.12f;
+            float safe=MathF.Sqrt(Math.Max(9,other.CurrentSpeed*other.CurrentSpeed+
+                1.40f*brake*Math.Max(0,gap-buffer)));
+            if(safe<ai.TargetSpeed)Request(ai,safe);
+        }
+    }
+
+    // Keep the same corner preview for all grid positions. Only relax
+    // native queue limits for aligned, moving traffic on an open stretch.
     void DraftFollow(AiState ai,long ms){
-        var car=ai.EntryCar;var v=ai.CurrentSpeed;
-        if(v<18||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
-           car.RaceVehicleProfile is not {} profile||Math.Abs(ai.SteeringAngleRadians)>.075f||
-           ai.Status.Velocity.LengthSquared()<300)return;
-        if(daytona&&ai.CurrentSplinePointId is >=2000 and <=2620)return;
+        var car=ai.EntryCar;float v=ai.CurrentSpeed;
+        if(v<17||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
+           car.RaceVehicleProfile is not {} profile||Math.Abs(ai.SteeringAngleRadians)>.072f||
+           ai.Status.Velocity.LengthSquared()<270||ai.TargetSpeed<2)return;
         byte id=car.SessionId;
         var driver=NJAttack.Attack.Drivers?[id];
-        if(driver is {Available:true}&&(driver.Lift>.01f||driver.Cushion>.01f))return;
+        if(driver is {Available:true}&&driver.Lift>.04f)return;
         if(ms>=refresh[id]){
-            float eff=daytona&&car.RaceDifficulty>.90f?Math.Clamp((car.RaceDifficulty-.90f)*10,0,1):0f;
-            (normal[id],push[id])=Preview(ai,eff);
-            refresh[id]=ms+25;
+            normal[id]=Preview(ai);
+            refresh[id]=ms+20;
         }
-        float cornerLimit=daytona&&push[id]>normal[id]?push[id]:normal[id];
-        if(!(cornerLimit>v-.3f))return;
-        bool flatBank=Math.Abs(ai.SteeringAngleRadians)<.028f&&cornerLimit>v+3.5f;
-        if(driver is {Available:true}&&driver.Load>.42f&&!flatBank)return;
-        float wake=TyreResponse.Wake[id];
-        float baseTop=Math.Min(ai.InitialMaxSpeed,profile.TopSpeedMs);
-        float draftCap=baseTop*(1f+(wake>.05f?Math.Min(.042f,.038f*wake):0f));
-        float want=Math.Min(draftCap,cornerLimit);
-        if(!(want>ai.TargetSpeed+.05f))return;
+        float corner=normal[id];
+        if(!(corner>v+.25f))return;
+        if(driver is {Available:true}&&driver.Load>.50f&&
+           (Math.Abs(ai.SteeringAngleRadians)>.03f||corner<v+2.5f))return;
         var f=Vector3.Normalize(ai.Status.Velocity);
-        float brake=Math.Max(5f,car.AiDeceleration);
-        bool blocked=false;
-        void CheckAhead(Vector3 pos,Vector3 vel,float leadTarget,bool isHuman,bool leadOvertaking,byte otherId){
-            if(blocked)return;
-            if(ai.IsOvertaking&&ai.OvertakeTargetSessionId==otherId)return;
-            var diff=pos-ai.Status.Position;
-            float gap=Vector3.Dot(diff,f);
-            if(gap<=0||gap>52)return;
-            var side=diff-f*gap;
-            float ahead=Vector3.Dot(vel,f);
-            float lat=side.Length(),next=(side+(vel-ahead*f)*.45f).Length();
-            float latLim=isHuman?3.2f:2.75f;
-            if(lat>latLim&&next>latLim-.15f)return;
-            if(ahead<12f){blocked=true;return;}
-            bool leadBraking=leadTarget<ahead-1.2f;
-            float closing=Math.Max(0,v-ahead);
-            // True relative stopping distance against a moving car (not a brick wall):
-            // when the lead car is braking for a normal corner, keep a clean buffer
-            // without triggering a phantom brake wave 40 m back.
-            float relStop=closing*closing/(2*brake*.65f);
-            float guard=(leadBraking?Math.Clamp(11.0f+v*.185f,12.5f,23f):Math.Clamp(7.5f+v*.115f,9.5f,16.5f))
-                +(isHuman?6.0f:0f)+closing*(leadBraking?.75f:.50f)+relStop+(leadOvertaking?4.5f:0f);
-            if(gap<=guard){blocked=true;return;}
-            float extra=leadBraking?(gap-guard)*.40f:(gap-guard)*.65f+2.0f;
-            want=Math.Min(want,ahead+extra);
+        float wake=TyreResponse.Wake[id];
+        float top=Math.Min(ai.InitialMaxSpeed,profile.TopSpeedMs);
+        // Leave headroom for the drag term only. The engine, not this ceiling,
+        // determines how much speed can actually be gained.
+        float cap=top*(1+.055f*wake);
+        if(profile.GearRpmPerKph is {Length:>0} ratios&&ratios[^1]>.5f)
+            cap=Math.Min(cap,Math.Max(top,profile.EngineMaxRpm/(3.6f*ratios[^1])));
+        float want=Math.Min(cap,corner);
+        float brake=Math.Max(4,car.AiDeceleration);
+        bool following=false;
+        foreach(var h in manager.EntryCars){
+            if(h.AiControlled||h.IsSpectator||h.Client?.HasSentFirstUpdate!=true)continue;
+            var r=h.Status.Position-ai.Status.Position;
+            if(r.LengthSquared()>120*120||Vector3.Dot(r,f)<-8)continue;
+            // Keep native player avoidance in close quarters, under braking,
+            // across lanes or for an uncertain heading. No assisted lane change.
+            if(!TyreResponse.Relative(f,r,h.Status.Velocity,out float dist,out float lateral)||
+               lateral>2.4f||dist<22||ai.TargetSpeed<v-1.0f||corner<v+4)return;
+            float hv=h.Status.Velocity.Length();
+            float reserve=15+v*.19f+Math.Max(0,v*v-hv*hv)/(1.5f*brake);
+            if(hv<20||dist<=reserve)return;
+            want=Math.Min(want,hv+(dist-reserve)*.35f);following=true;
         }
         foreach(var lead in active){
             if(lead==ai||!lead.Initialized)continue;
-            CheckAhead(lead.Status.Position,lead.Status.Velocity,lead.TargetSpeed,false,lead.IsOvertaking,lead.EntryCar.SessionId);
-        }
-        foreach(var human in manager.EntryCars){
-            if(human.AiControlled||human.IsSpectator||human.Client?.HasSentFirstUpdate!=true)continue;
-            float hv=human.Status.Velocity.Length();
-            CheckAhead(human.Status.Position,human.Status.Velocity,hv,true,false,human.SessionId);
-        }
-        if(!blocked&&want>ai.TargetSpeed+.05f)Request(ai,want);
-    }
-    // High-skill Daytona commitment for all rows with clear corridor ahead,
-    // not exclusively the lead car. Keeps full safety margin behind braking cars.
-    void OpenRoad(AiState ai,long ms){
-        var car=ai.EntryCar;var v=ai.CurrentSpeed;
-        // Keep the original safety margin across the bus stop and its kerbs.
-        if(ai.CurrentSplinePointId is >=2000 and <=2620)return;
-        if(car.RaceDifficulty<=.90f||v<14||ai.IsOvertaking||ai.TargetSpeed<v-5||ai.TargetSpeed>v+3||
-           Math.Abs(ai.PhysicalLateralOffsetMeters)>1.7f||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
-           car.Model is not ("yzd_oreca_07_imsa" or "yzd_oreca_07_2022" or "yzd_oreca_07_2021" or "yzd_oreca_07_2017")||
-           car.RaceVehicleProfile is not {} p||ai.TargetSpeed<1)return;
-        byte id=car.SessionId;
-        if(NJAttack.Attack.Drivers?[id] is {Available:true} driver&&(driver.Lift>.01f||driver.Cushion>.01f))return;
-        if(ms>=refresh[id]){
-            (normal[id],push[id])=Preview(ai,Math.Clamp((car.RaceDifficulty-.90f)*10,0,1));
-            refresh[id]=ms+25;
-        }
-        if(!(push[id]>normal[id]+.04f&&ai.TargetSpeed>=normal[id]-2.1f))return;
-        var vel=ai.Status.Velocity;
-        if(vel.LengthSquared()<49)return;
-        var f=Vector3.Normalize(vel);
-        float clear=Math.Max(14f,v*.22f);
-        foreach(var lead in active){
-            if(lead==ai)continue;
             var r=lead.Status.Position-ai.Status.Position;
-            if(r.LengthSquared()>90*90)continue;
-            float gap=Vector3.Dot(r,f);
-            if(gap<=0)continue;
-            float lat=(r-f*gap).Length();
-            if(lat>3.2f)continue;
-            bool leadBraking=lead.TargetSpeed<lead.CurrentSpeed-2f;
-            float limit=leadBraking?Math.Max(clear,24f):clear+Math.Max(0,v-lead.CurrentSpeed)*1.25f;
-            if(gap<limit)return;
+            if(r.LengthSquared()>105*105||Vector3.Dot(r,f)<0)continue;
+            if(!TyreResponse.Relative(f,r,lead.Status.Velocity,out float gap,out float side)){
+                if((r-f*Vector3.Dot(r,f)).LengthSquared()<20)return;
+                continue;
+            }
+            if(gap<0)continue;
+            float lane=Math.Abs(ai.PhysicalLateralOffsetMeters-lead.PhysicalLateralOffsetMeters);
+            bool target=run[id].lead==lead||ai.IsOvertaking&&ai.OvertakeTargetSessionId==lead.EntryCar.SessionId;
+            if(opponent[id]==lead&&lane>2.4f)continue;
+            if(side>2.55f&&lane>2.50f)continue;
+            if(gap<5||lead.CurrentSpeed<12)return;
+            float speed=lead.CurrentSpeed;
+            float closing=Math.Max(0,v-speed);
+            bool braking=lead.TargetSpeed<speed-2.5f&&lead.Acceleration<-.5f;
+            float stand=target?5.8f:7.2f+v*(.04f+.07f*(1-car.RaceAggression))+Math.Clamp((68-v)*.16f,0,4);
+            if(opponent[lead.EntryCar.SessionId]!=null&&!target&&opponent[id]!=lead&&gap<35)stand+=4;
+            float room=gap-stand;
+            if(braking&&gap<Math.Max(26,v*.8f))return;
+            if(gap<stand-.4f||room<closing*closing/(1.6f*brake)+closing*.21f)return;
+            float closingLimit=Math.Min(MathF.Sqrt(Math.Max(0,1.1f*brake*room)),room*(target?1.65f:.94f));
+            want=Math.Min(want,speed+closingLimit);
+            following=true;
         }
-        foreach(var other in manager.EntryCars){
-            if(other.AiControlled||other.IsSpectator||other.Client?.HasSentFirstUpdate!=true)continue;
-            var r=other.Status.Position-ai.Status.Position;
-            float gap=Vector3.Dot(r,f);
-            if(gap>-6f&&gap<Math.Max(24f,v*.35f)&&(r-f*gap).Length()<4.5f)return;
-        }
-        float wake=TyreResponse.Wake[id];
-        float topCap=Math.Min(ai.InitialMaxSpeed,p.TopSpeedMs)*(1f+(wake>.05f?Math.Min(.042f,.038f*wake):0f));
-        float target=Math.Min(topCap,Math.Min(push[id],ai.TargetSpeed+1.55f));
-        if(target>ai.TargetSpeed)Request(ai,target);
+        if((following||ai.IsOvertaking||opponent[id]!=null||wake>.015f)&&want>ai.TargetSpeed+.035f)Request(ai,want);
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method,Name="set_TargetSpeed")]
@@ -2020,14 +2273,34 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
                 race.EndTimeMilliseconds!=0||NJAttack.Attack.FormationActive)return;
             long ms=race.SessionTimeMilliseconds;
             if(ms<100)return;
-            if(race!=current){Array.Clear(due);Array.Clear(refresh);current=race;}
+            if(race!=current){
+                Array.Clear(due);Array.Clear(refresh);current=race;
+                green=ms;foreach(var move in run){move.lead=null;move.retry=0;}
+            }
+            float laneDt=Math.Clamp((ms-lastLane)*.001f,0,.05f);
+            lastLane=ms;
             active.Clear();
             foreach(var c in manager.EntryCars)if(c.AiControlled)c.GetInitializedStates(active);
+            Array.Clear(opponent);
+            if(ms>10700&&ms-green>=13200){
+                long now=sessions.ServerTimeMilliseconds;
+                foreach(var ai in active)if(run[ai.EntryCar.SessionId].lead!=null)PullOut(ai,ms,now);
+                foreach(var ai in active)if(opponent[ai.EntryCar.SessionId]==null)PullOut(ai,ms,now);
+            }
             foreach(var ai in active){
                 var car=ai.EntryCar;
                 if(ms>10700){
+                    if(ms-green<13200)continue;
+                    if(attackEnabled&&ai.CurrentSpeed>38&&!ai.IsOvertaking&&TyreResponse.Wake[car.SessionId]>.16f&&
+                       ai.ClosestAiObstacleDistance>3&&ai.ClosestAiObstacleDistance<32&&ai.TargetSpeed>ai.CurrentSpeed-4)
+                        Cooldown(ai)=Math.Max(Cooldown(ai),sessions.ServerTimeMilliseconds+175);
+                    GuideLane(ai,laneDt);
                     DraftFollow(ai,ms);
-                    if(daytona)OpenRoad(ai,ms);
+                    ApproachGuard(ai,sessions.ServerTimeMilliseconds);
+                    var pass=run[car.SessionId];
+                    if(pass.fallBack&&!pass.returning&&pass.lead is {} other&&ai.CurrentSpeed>20)
+                        Request(ai,Math.Min(ai.TargetSpeed,Math.Max(10,other.CurrentSpeed-3.5f)));
+
                     continue;
                 }
                 if(!standing)continue;
@@ -2037,7 +2310,7 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
                    ai.Status.Velocity.LengthSquared()<.6f||car.RaceVehicleProfile is not {} profile)continue;
                 if(NJAttack.Attack.Drivers?[car.SessionId] is {Available:true} d&&(d.Bend||d.Load>.38f||d.Route.EarlyTurn&&v>18))continue;
                 byte id=car.SessionId;
-                if(ms>=due[id]){limits[id]=Preview(ai,0).normal;due[id]=ms+72;}
+                if(ms>=due[id]){limits[id]=Preview(ai);due[id]=ms+72;}
                 float want=Math.Min(ai.InitialMaxSpeed,Math.Min(profile.TopSpeedMs,limits[id]-1.2f));
                 want=Math.Min(want,v+2.1f);
                 if(!(want>v+.2f))continue;
