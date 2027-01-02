@@ -152,7 +152,7 @@ public static class GroupStore {
         }
         var custom=Find(id);
         if(custom!=null&&custom.cars!=null&&custom.cars.Length>0){
-            var valid=custom.cars.Where(c=>Garage.All.ContainsKey(c)).ToArray();
+            var valid=Garage.PlayerPool(custom).Where(c=>Garage.All.ContainsKey(c)).ToArray();
             if(valid.Length>0)return valid;
         }
         return Garage.All.Values.OrderBy(g=>g.name,StringComparer.OrdinalIgnoreCase).Select(g=>g.id).ToArray();

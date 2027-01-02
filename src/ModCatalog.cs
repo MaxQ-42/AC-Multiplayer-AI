@@ -719,6 +719,23 @@ public static class ModCatalog {
         return fi.Length+":"+fi.LastWriteTimeUtc.Ticks;
     }
 
+    // Preserve wire order and every per-car stamp/digest check. Only parallelize
+    // regular read-only files, never the staging of an unpacked data directory.
+    public static string[] HashRoster(string[] models){
+        var result=new string[models.Length];
+        string ac=Visibility.GameDir();
+        if(string.IsNullOrEmpty(ac)||models.Length<4)return models.Select(CarDataHash).ToArray();
+        var regular=new List<int>(models.Length);
+        for(int i=0;i<models.Length;i++){
+            if(ValidFolderId(models[i])&&File.Exists(Path.Combine(ac,"content","cars",models[i],"data.acd")))regular.Add(i);
+            else result[i]=CarDataHash(models[i]);
+        }
+        try{
+            Parallel.ForEach(regular,new ParallelOptions{MaxDegreeOfParallelism=Math.Min(3,Environment.ProcessorCount)},
+                i=>{result[i]=CarDataHash(models[i]);});
+        }catch(AggregateException e){throw e.GetBaseException();}
+        return result;
+    }
     public static string CarDataHash(string carId){
         string ac=Visibility.GameDir();
         if(string.IsNullOrEmpty(ac)||!ValidFolderId(carId))return "";
@@ -992,8 +1009,9 @@ public static class ModCatalog {
             .Append(FileStamp(Path.Combine(trRoot,"data","surfaces.ini"))).Append(',')
             .Append(FileStamp(Path.Combine(trRoot,"ai","fast_lane.ai")));
         keyBuilder.Append(RacePhysicsCompatibility.Revision(track,trFolder));
-        foreach(string m in sorted){
-            keyBuilder.Append('|').Append(m).Append(':').Append(CarDataHash(m));
+        var rosterHashes=HashRoster(sorted);
+        for(int i=0;i<sorted.Length;i++){
+            keyBuilder.Append('|').Append(sorted[i]).Append(':').Append(rosterHashes[i]);
         }
         string hash;
         using(var sha=SHA256.Create())

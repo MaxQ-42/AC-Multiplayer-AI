@@ -107,7 +107,10 @@ partial class Race {
         if(dynamicRoom){
             string poolSpec="*";
             var grp=GroupStore.Find(selected);
-            if(grp!=null&&grp.cars!=null&&grp.cars.Length>0&&grp.cars.Length<=80)poolSpec=string.Join(",",grp.cars);
+            if(grp!=null&&grp.cars!=null&&grp.cars.Length>0){
+                string[] choices=Garage.PlayerPool(grp);
+                if(choices.Length>0&&choices.Length<=80)poolSpec=string.Join(",",choices);
+            }
             offer5="NJ7"+offer32.Substring(4)+"|"+r.Total.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+r.trackKey+"|"+poolSpec;
         }
         var listener=new TcpListener(IPAddress.Loopback,PickPort);

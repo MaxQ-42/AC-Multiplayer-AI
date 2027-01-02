@@ -16,10 +16,19 @@ partial class Garage{
         if(k=="ferrari_sf26")return true;
         Garage g;return All.TryGetValue(k,out g)&&g.builtIn;
     }
+    string searchText;
+    [ThreadStatic] static string lastQuery;
+    [ThreadStatic] static string[] lastTokens;
+    static readonly char[] delimiters={' ','\t','　'};
     public bool MatchesQuery(string query){
         if(string.IsNullOrWhiteSpace(query))return true;
-        string hay=name+" "+id+" "+id.Replace('_',' ')+" "+brand+" "+country+" "+countryCN+" "+series+" "+group+" "+shift+" "+author+" "+(year>0?year.ToString():"")+" "+tagsText+" "+(builtIn?"内置 官方":"mod 模组");
-        foreach(string tok in query.Split(new[]{' ','\t','　'},StringSplitOptions.RemoveEmptyEntries))
+        string hay=searchText;
+        if(hay==null)hay=searchText=name+" "+id+" "+id.Replace('_',' ')+" "+brand+" "+country+" "+countryCN+" "+series+" "+group+" "+shift+" "+author+" "+(year>0?year.ToString():"")+" "+tagsText+" "+(builtIn?"内置 官方":"mod 模组");
+        if(query!=lastQuery){
+            lastTokens=query.Split(delimiters,StringSplitOptions.RemoveEmptyEntries);
+            lastQuery=query;
+        }
+        foreach(string tok in lastTokens)
             if(hay.IndexOf(tok,StringComparison.OrdinalIgnoreCase)<0)return false;
         return true;
     }
@@ -71,6 +80,7 @@ partial class Garage{
                         };
                     }
                 }
+                foreach(var car in d.Values)car.IndexGt();
                 catalog=d;
             }
             return catalog;

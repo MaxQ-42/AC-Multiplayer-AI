@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Threading.Tasks;
 using System.Net.Sockets;
 using System.Threading;
 using System.Text;
@@ -225,7 +226,8 @@ partial class Race : UserControl {
     void StartMetaServer(RaceSettings opt){
         try{
             var models=Garage.Models(selected,opt).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var pairs=models.Select(m=>m+":"+ModCatalog.CarDataHash(m)).ToArray();
+            var hashes=ModCatalog.HashRoster(models);
+            var pairs=models.Select((m,i)=>m+":"+hashes[i]).ToArray();
             metaPayload="META7|"+opt.trackKey+"|"+string.Join(",",pairs);
             var listen=metaListener=new TcpListener(IPAddress.Loopback,PickPort);
             listen.ExclusiveAddressUse=true;
@@ -388,9 +390,37 @@ partial class Race : UserControl {
     }
     class Entry {public string Skin{get;set;} public string Model{get;set;} public bool IsEntryList{get;set;} public bool IsConnected{get;set;} }
     class Roster {public string[] Features{get;set;} public Entry[] Cars{get;set;} }
+    // Only this Race instance may reuse its own loopback proxy connections.
+    readonly string statusGroup="nj-status-"+Guid.NewGuid().ToString("N");
+    ServicePoint statusPoint;
+    void CloseStatus(){
+        var point=Interlocked.Exchange(ref statusPoint,null);
+        if(point!=null)try{point.CloseConnectionGroup(statusGroup);}catch(InvalidOperationException){}
+    }
+    // Independent observations. Await every operation even on a timeout so that
+    // an old roster or datagram can never be consumed by a later poll.
+    Roster ReadStatus(out Session session,out int rtt,bool backgroundHost,bool connected){
+        if(host){
+            session=Query<Session>("INFO");
+            var roster=Query<Roster>("JSON|0");
+            rtt=backgroundHost?0:Ping();
+            return roster;
+        }
+        var info=Task.Run(()=>Query<Session>("INFO"));
+        var cars=Task.Run(()=>Query<Roster>("JSON|0"));
+        // While the host is still in the selection lobby the game port is closed.
+        // Avoid spending two UDP timeouts on every pending seat offer.
+        var both=Task.WhenAll(info,cars);
+        if(!connected)both.GetAwaiter().GetResult();
+        try{rtt=Ping();}
+        finally{if(connected)both.GetAwaiter().GetResult();}
+        session=info.Result;
+        return cars.Result;
+    }
     T Query<T>(string endpoint){
         var q=(HttpWebRequest)WebRequest.Create("http://"+ip+":18621/"+endpoint);
-        q.Proxy=null;q.AllowAutoRedirect=false;q.KeepAlive=false;q.Timeout=3800;q.ReadWriteTimeout=3800;
+        q.Proxy=null;q.AllowAutoRedirect=false;q.KeepAlive=true;q.ConnectionGroupName=statusGroup;q.Timeout=3800;q.ReadWriteTimeout=3800;
+        Interlocked.CompareExchange(ref statusPoint,q.ServicePoint,null);
         using(var res=q.GetResponse())using(var reader=new StreamReader(res.GetResponseStream()))return new JavaScriptSerializer().Deserialize<T>(reader.ReadToEnd());
     }
     // Probe the actual game UDP endpoint instead of rating a tunnel by the hub RTT.
@@ -447,11 +477,14 @@ partial class Race : UserControl {
             if(kv.Length==2&&!string.IsNullOrEmpty(kv[0])&&Regex.IsMatch(kv[1],"^[A-Fa-f0-9]{64}$"))
                 remoteHashes[kv[0]]=kv[1];
         }
+        if(distinct.Any(m=>!remoteHashes.ContainsKey(m)))return false;
+        var hashes=ModCatalog.HashRoster(distinct);
         var mismatch=new List<string>();
-        foreach(string m in distinct){
+        for(int i=0;i<distinct.Length;i++){
+            string m=distinct[i];
             string remoteHash;
             if(!remoteHashes.TryGetValue(m,out remoteHash))return false;
-            string localHash=ModCatalog.CarDataHash(m);
+            string localHash=hashes[i];
             if(string.IsNullOrEmpty(localHash)||!string.Equals(localHash,remoteHash,StringComparison.OrdinalIgnoreCase))
                 mismatch.Add(CarTitle(m));
         }
@@ -479,7 +512,7 @@ partial class Race : UserControl {
             if(people>2)b=host?a:Mine(m7.Groups[5].Value);
             if(b<0||b>=total||(!host&&people>1&&b==a))return false;
             string nonce7=m7.Groups[5].Value;
-            if(!host&&!VerifyDynamicRoom(nonce7,tr,cars.Select(v=>v.Model).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))return false;
+            if(!host&&checkedDynamic!=nonce7&&!VerifyDynamicRoom(nonce7,tr,cars.Select(v=>v.Model).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))return false;
             if(TrackData.Find(tr)==null||total>TrackData.Get(tr).Boxes)return false;
             var pos7=host?a:b;string c7=cars[pos7].Model;
             if(string.IsNullOrEmpty(c7)||!r.cars.Contains(c7))return false;
@@ -578,6 +611,7 @@ partial class Race : UserControl {
         try{
             BeginJob();
             Begin();sw.Restart();
+            var signals=new WaitHandle[]{cancel,wake};
             while(!stopping){
                 EnsureNetwork();
                 if(host&&server.HasExited)throw new Exception("开服失败。请查看 engine 下的 logs 文件夹，确认端口和文件完整。");
@@ -616,8 +650,9 @@ partial class Race : UserControl {
                 if(host||linked){
                     try{
                         {
-                            s=Query<Session>("INFO");
-                            var roster=Query<Roster>("JSON|0");var cars=roster.Cars;features=roster.Features;
+                            var roster=ReadStatus(out s,out delay,host&&racing&&background,lastReady);
+                            if(roster==null)throw new InvalidDataException("车位信息暂不可用。");
+                            var cars=roster.Cars;features=roster.Features;
                             if(!Valid(s,cars))throw new InvalidDataException("房间与联机包不匹配，请使用新版朋友包。");
                             invalidPolls=0;if(previousRoom!=generation){
                                 previousRoom=generation;verified=false;launched=false;observedGame=false;requested=DateTime.MinValue;
@@ -626,7 +661,6 @@ partial class Race : UserControl {
                             if(!verified && human==0 && s.session!=3 && cars.Count(x=>x.IsEntryList)<1)throw new InvalidDataException("真人可选车位数量不符。");
                             verified=true;
                         }
-                        delay=(host&&racing&&background)?0:Ping();
                         if(delay>=0 && verified){
                             if(human>=0)previous=human;
                             ready=true;
@@ -690,9 +724,12 @@ partial class Race : UserControl {
                 }
                 if(ready&&!host&&!slow&&!launched&&!direct&&!samples.Stable(false,sw.ElapsedMilliseconds))infoText=forcedRelay?"中转模式，线路稳定后自动进入":"正在尝试直连，线路稳定后自动进入";
                 bool stable=racing&&ready&&launched&&human==lastReportedHumans&&previousSession==s.session;
-                if(!stable)sampledAt=-30000;
+                // Debounce cli launches while the server starts. Confirm route again
+                // for the second direct sample and immediately after a lost contact.
+                if(!starting&&!stable||ready!=lastReady||ready&&previousSession!=s.session)sampledAt=-30000;
+                if(lastReady&&!ready){CloseStatus();checkedDynamic="";}
                 if(ready){
-                    if(!stable||forecast==null||tick-forecastAt>=(background?30000:4000)){
+                    if(!lastReady||previousSession!=s.session||forecast==null||tick-forecastAt>=(stable&&background?30000:4000)){
                         forecast=WeatherNow();forecastAt=tick;
                     }
                     infoText+=(slow&&!host&&!launched?" · 线路波动，可手动进入":"")+"\r\n"+forecast;
@@ -744,7 +781,10 @@ partial class Race : UserControl {
                 // pass the original roster, version and UDP checks before entry.
                 if(!ready&&!running&&!choosing&&invalidPolls==0&&tick<10000)
                     waitMs=host?175:(linked?340:770);
-                if(WaitHandle.WaitAny(new WaitHandle[]{cancel,wake},waitMs)==0)break;
+                if(!host&&!running&&!launched&&!slow&&linked&&direct&&ready&&samples.Count==1&&!test)
+                    waitMs=340;
+                if(!host&&!ready&&!running&&!choosing&&lastReady&&linked)waitMs=340;
+                if(WaitHandle.WaitAny(signals,waitMs)==0)break;
             }
             return 0;
         }catch(Exception e){
@@ -755,7 +795,7 @@ partial class Race : UserControl {
         }finally{
             gameRunning=false;
             if(gameProcess!=null){gameProcess.Dispose();gameProcess=null;}
-            Ready=false;End();
+            Ready=false;CloseStatus();End();
         }
     }
 

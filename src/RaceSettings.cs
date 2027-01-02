@@ -171,7 +171,7 @@ public partial class RaceSettings {
         if(id=="nls")return Supercars.Contains(model);
         if(id=="nlsgt"||id=="spa")return Garage.IsBuiltIn(model)&&!Touring.Contains(model)&&!Prototypes.Contains(model);
         var custom=GroupStore.Find(id);
-        if(custom!=null&&custom.cars!=null&&custom.cars.Length>0)return custom.cars.Contains(model,StringComparer.OrdinalIgnoreCase);
+        if(custom!=null&&custom.cars!=null&&custom.cars.Length>0)return custom.cars.Contains(model,StringComparer.OrdinalIgnoreCase)||(Garage.EnduranceGroup(id)&&Garage.All[model].rssGt);
         return true;
     }
     string DefaultSkin(int i,string model){
@@ -383,12 +383,16 @@ public partial class RaceSettings {
         ini=ini.Replace("NAME=5-lap race","NAME="+ServerLaps+"-lap race").Replace("[RACE]",sessions+"[RACE]");
         yml=Set(yml,"RequiredRacePlayers",humanCount,true);
         yml=Set(yml,"EnableAi",aiCount>0?"true":"false",true);
-        // Keep the main straight visible at normal cadence. Limit distant traffic
-        // for large grids rather than forcing all cars to full bandwidth.
+        // Spectator cameras follow an AI, while the server measures distance
+        // from the driver's own car. Never decimate a whole solo/pair field.
+        // Larger rooms retain their original upload budget.
         if(aiCount>0){
-            int bubble=Total>24?650:850,far=Total>24?12:20;
+            bool fullField=humanCount<=2;
+            int bubble=fullField?30000:(Total>24?650:850),far=fullField?hz:(Total>24?12:20);
             if(!Regex.IsMatch(yml,@"(?m)^NetworkBubbleDistance:"))yml="NetworkBubbleDistance: "+bubble+"\r\n"+yml;
+            else if(fullField)yml=Set(yml,"NetworkBubbleDistance",bubble,true);
             if(!Regex.IsMatch(yml,@"(?m)^OutsideNetworkBubbleRefreshRateHz:"))yml="OutsideNetworkBubbleRefreshRateHz: "+far+"\r\n"+yml;
+            else if(fullField)yml=Set(yml,"OutsideNetworkBubbleRefreshRateHz",far,true);
         }
         yml=yml.Replace("  Race:", "  Race:\r\n    FullSpeedOnStraights: "+(this["Straight"]!=0?"true":"false"));
         var ai=new Dictionary<string,object>{

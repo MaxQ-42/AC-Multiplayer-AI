@@ -36,7 +36,8 @@ partial class Race {
             for(int i=0;i<seats.Length;i++)seats[i]=new Seat{Pos=cfg.HumanSlot(i),Model=cfg.HumanModel(i),Paint=cfg.HumanSkin(i),Owner=i==0?owner:0};
             header=string.Join("|",new object[]{"NJ6",ticket,venue,cfg.trackKey,seats.Length,cfg.aiCount,cfg["Laps"]});
             var models=Garage.Models(venue,cfg).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            meta="META7|"+cfg.trackKey+"|"+string.Join(",",models.Select(m=>m+":"+ModCatalog.CarDataHash(m)));
+            var hashes=ModCatalog.HashRoster(models);
+            meta="META7|"+cfg.trackKey+"|"+string.Join(",",models.Select((m,i)=>m+":"+hashes[i]));
         }
         public int Count{get{return seats.Count(z=>z.Owner!=0);}}
         public long[] Freeze(){complete=true;return seats.Select(x=>x.Owner).ToArray();}

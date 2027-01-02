@@ -1719,6 +1719,25 @@ internal sealed class MotionService(ACServer server,EntryCarManager manager,Sess
     readonly List<AiState> cars=new(40);
     readonly List<(EntryCar car,float distance,int interval)> held=new(40);
     readonly PositionUpdateOut[] batch=new PositionUpdateOut[256];
+    // The endpoint clock estimate can jump by several ms between packets.
+    // Correct only small offset changes on outgoing AI snapshots. Do not buffer
+    // another physics frame, delay a human car or change the shared game clock.
+    internal struct VisualClock {
+        long last,offset,nextCorrection;
+        object? connection;
+        public uint Stamp(object? client,long time,long measured){
+            long delta=measured-offset;
+            if(last<=0||time<=last||time-last>150||!ReferenceEquals(client,connection)||delta>12||delta< -12){
+                offset=measured;nextCorrection=time+80;connection=client;
+            }else if(time>=nextCorrection&&time-last>=3&&(delta>1||delta< -1)){
+                offset+=Math.Sign(delta);
+                nextCorrection=time+80;
+            }
+            last=time;
+            return unchecked((uint)(time-offset));
+        }
+    }
+    readonly VisualClock[] clocks=new VisualClock[256];
     double period;
     bool active,announced;
     long now;
@@ -1829,6 +1848,8 @@ internal sealed class MotionService(ACServer server,EntryCarManager manager,Sess
     }
     int Fill(EntryCar to,PositionUpdateOut[] output){
         int count=0;
+        // One receiver, one timestamp for the complete moving AI batch.
+        uint stamp=clocks[to.SessionId].Stamp(to.Client,now,to.TimeOffset);
         foreach(var from in manager.EntryCars){
             if(!from.AiControlled||from==to||!from.GetPositionUpdateForCar(to,out var u))continue;
             var a=slots[u.SessionId];
@@ -1836,7 +1857,7 @@ internal sealed class MotionService(ACServer server,EntryCarManager manager,Sess
                 output[count++]=u;
                 continue;
             }
-            output[count++]=new PositionUpdateOut(u.SessionId,u.PakSequenceId,(uint)(now-to.TimeOffset),
+            output[count++]=new PositionUpdateOut(u.SessionId,u.PakSequenceId,stamp,
                 u.Ping,a.position,a.rotation,u.Velocity,u.TyreAngularSpeedFL,
                 u.TyreAngularSpeedFR,u.TyreAngularSpeedRL,u.TyreAngularSpeedRR,
                 u.SteerAngle,u.WheelAngle,u.EngineRpm,u.Gear,u.StatusFlag,u.PerformanceDelta,u.Gas);
