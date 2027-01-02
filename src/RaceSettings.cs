@@ -148,6 +148,7 @@ public partial class RaceSettings {
         new Option(5,"Blankets","暖胎毯",1,"关闭|开启"),new Option(5,"Mirror","强制虚拟后视镜",1,"关闭|开启")
     };
     public bool guestChooses;
+    public bool inLap=true;
     public int hostSlot=1,guestSlot=2;
     public string hostModel,guestModel,hostSkin,guestSkin;
     public static readonly string[] Supercars={"ks_nissan_gtr","ks_porsche_991_turbo_s","ks_audi_r8_plus","ferrari_458","mercedes_sls"};

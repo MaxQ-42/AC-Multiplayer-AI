@@ -21,6 +21,7 @@ internal static class FormationInstall {
     }
     internal static void Configure(RaceSettings r,string[] models,ref string yml){
         Write(DataFile("driver"),DrivingGuide.Build(r,models));
+        Write(DataFile("pit"),PitPlan(r));
         // Only the local host can signal an active grid. Old requests never match a new session.
         if(File.Exists(DataFile("state")))Write(DataFile("state"),new byte[0]);
         Write(DataFile("drive"),Encoding.ASCII.GetBytes(r.aiCount>0&&r["Fidelity"]==3?"1":"0"));
@@ -58,6 +59,76 @@ internal static class FormationInstall {
             plan.Mode,plan.Entry,plan.Pack,plan.Line,plan.Signal,banking?1:0,RollPlan.Daytona(r)?"layout_imsa_2026":"other"});
         Write(Path.Combine(root,"formation-662.txt"),Encoding.UTF8.GetBytes(cfg));
         yml=yml.Replace("EnablePlugins: [","EnablePlugins: [NJFormation, ");
+    }
+    // A host-only, bounded list of local waypoints. No file path or game
+    // content is transmitted to clients or bundled in the installer.
+    // Read only CSP's cooldown section, with personal overrides taking
+    // precedence. The room switch controls the multiplayer service. No CM
+    // file is rewritten and the host never issues control input to a player.
+    internal static float[] Cooldown(string game,string personal){
+        float[] values={120f,30f};
+        foreach(var file in new[]{Path.Combine(game,@"extension\config\new_behaviour.ini"),Path.Combine(personal,"new_behaviour.ini")}){
+            try{
+                var info=new FileInfo(file);
+                if(!info.Exists||info.Length>1048576)continue;
+                bool section=false;
+                foreach(string line in File.ReadLines(file)){
+                    string s=line.Split(';')[0].Trim();
+                    if(s.StartsWith("[")){section=s.Equals("[AI_RACE_COOLDOWN]",StringComparison.OrdinalIgnoreCase);continue;}
+                    if(!section)continue;
+                    var part=s.Split('=');float x;
+                    if(part.Length!=2||!float.TryParse(part[1].Trim(),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out x))continue;
+                    string key=part[0].Trim().ToUpperInvariant();
+                    if(key=="SPEED_LIMIT"&&x>=40&&x<=240)values[0]=x;
+                    if(key=="TIME_LIMIT_MIN"&&x>=0&&x<=30)values[1]=x;
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        return values;
+    }
+    static byte[] Waypoints(string path){
+        try{
+            using(var input=new BinaryReader(File.OpenRead(path))){
+                int version=input.ReadInt32();
+                int count=input.ReadInt32();
+                int header=version==7?16:version== -1?8:0;
+                if(header==0||count<24||count>50000||input.BaseStream.Length<header+20L*count)return new byte[0];
+                input.BaseStream.Position=header;
+                using(var buf=new MemoryStream())using(var writer=new BinaryWriter(buf)){
+                    for(int i=0;i<count;i++){
+                        for(int j=0;j<3;j++){
+                            float v=input.ReadSingle();
+                            if(!(Math.Abs(v)<200000))return new byte[0];
+                            writer.Write(v);
+                        }
+                        input.BaseStream.Position+=8;
+                    }
+                    return buf.ToArray();
+                }
+            }
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return new byte[0];
+    }
+    internal static byte[] PitPlan(RaceSettings r){
+        if(!r.inLap||r.Course.Special)return new byte[0];
+        try{
+            string game=Visibility.GameDir();
+            if(string.IsNullOrWhiteSpace(game))return new byte[]{1};
+            var lane=Waypoints(Path.Combine(r.Course.DirectoryOn(game),@"ai\pit_lane.ai"));
+            string personal=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),@"Assetto Corsa\cfg\extension");
+            using(var buf=new MemoryStream())using(var writer=new BinaryWriter(buf)){
+                writer.Write((byte)1);writer.Write(lane.Length/12);writer.Write(lane);
+                var boxes=TrackGrid.PitBoxes(r.Course);
+                writer.Write(boxes.Count);
+                foreach(var slot in boxes){
+                    writer.Write(slot.Key);
+                    for(int j=0;j<16;j++)writer.Write((float)slot.Value[j]);
+                }
+                foreach(float x in Cooldown(game,personal))writer.Write(x);
+                return buf.ToArray();
+            }
+        }catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidDataException){}catch(ArgumentException){}
+        return new byte[]{1};
     }
     static void Write(string file,byte[] bytes){
         if(File.Exists(file)&&new FileInfo(file).Length==bytes.Length&&File.ReadAllBytes(file).SequenceEqual(bytes))return;

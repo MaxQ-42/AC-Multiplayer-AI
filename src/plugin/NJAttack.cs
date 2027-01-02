@@ -26,9 +26,9 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
     // Budget enough time to get a complete car clear and return before
     // turn-in. The original planner still owns traffic and corridor checks.
     static float ClearDistance(float v,float delta,float gap,float aggression){
-        float passing=(gap+8)/Math.Max(.25f,delta);
-        if(passing>4.8f+aggression*2.5f)return float.PositiveInfinity;
-        float seconds=Math.Max(2.3f,passing)+1.25f-.35f*aggression;
+        float passing=(gap+7)/Math.Max(.25f,delta);
+        if(passing>4.8f+aggression*3.1f)return float.PositiveInfinity;
+        float seconds=Math.Max(2.2f,passing)+1.18f-.40f*aggression;
         return v*seconds+12;
     }
     long lastTick;
@@ -59,7 +59,7 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
     bool HumanNear(AiState ai){
         foreach(var other in manager.EntryCars){
             if(other.AiControlled||other.Client?.HasSentFirstUpdate!=true||other.IsSpectator)continue;
-            if(Vector3.DistanceSquared(other.Status.Position,ai.Status.Position)<70*70)return true;
+            if(Vector3.DistanceSquared(other.Status.Position,ai.Status.Position)<45*45)return true;
         }
         return false;
     }
@@ -70,32 +70,32 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
     }
     void Tick(){
         var state=sessions.CurrentSession;long now=sessions.ServerTimeMilliseconds;
-        if(state==null||state.Configuration.Type!=SessionType.Race||state.SessionTimeMilliseconds<6500||
+        if(state==null||state.Configuration.Type!=SessionType.Race||state.SessionTimeMilliseconds<5200||
            state.IsStoppedByRaceControl||now-lastTick<30)return;
         lastTick=now;
         cars.Clear();foreach(var car in manager.EntryCars)if(car.AiControlled)car.GetInitializedStates(cars);
         foreach(var car in cars){
-            if(Approach(car,now)||HumanNear(car))continue;
+            if(state.Results?[car.EntryCar.SessionId].HasCompletedLastLap==true||Approach(car,now)||HumanNear(car))continue;
             byte id=car.EntryCar.SessionId;
             float aggression=car.EntryCar.RaceAggression;
             if(aggression<.45f||car.CurrentSpeed<19||car.InitialMaxSpeed<38)continue;
             if(Drivers?[id] is {Available:true} driver){
                 int at=car.CurrentSplinePointId;
-                if((uint)at>=driver.Route.Caution.Length||driver.Route.Caution[at]||driver.Load>.32f)continue;
+                if((uint)at>=driver.Route.Caution.Length||driver.Route.Caution[at]||driver.Load>.39f)continue;
             }
             if(car.IsOvertaking||car.TargetSpeed<car.CurrentSpeed)continue;
             float gap=car.ClosestAiObstacleDistance;
-            if(gap<7f||gap>46||now-lastTry[id]<660-380*aggression||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
+            if(gap<6.5f||gap>51||now-lastTry[id]<640-450*aggression||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
             lastTry[id]=now;
             object? obs=find.Invoke(car,null);if(obs==null)continue;
             float dist=Read<float>(obs,"ClearanceMeters");
-            if(dist<7||dist>46||Read<bool>(obs,"IsStoppedCluster"))continue;
+            if(dist<6.5f||dist>51||Read<bool>(obs,"IsStoppedCluster"))continue;
             var part=Read<object>(obs,"Participant");
             if(Read<int>(obs,"ClusterSize")!=1||Read<float>(part,"Speed")>car.CurrentSpeed+1.0f||
                Read<float>(part,"Speed")<16||(bool)passed.Invoke(car,new object[]{false})!)continue;
             // Do not make the other car lift to manufacture an overtake.
             float closing=car.CurrentSpeed-Read<float>(part,"Speed");
-            if(closing<1.0f||dist>Math.Min(46,10+closing*(4+3*aggression)))continue;
+            if(closing<1.0f||dist>Math.Min(51,10+closing*(4+3.7f*aggression)))continue;
             float ahead=ClearDistance(car.CurrentSpeed,closing,dist,aggression);
             if(!float.IsFinite(ahead)||(bool)line.Invoke(car,new object?[]{ahead,null})!)continue;
             requested++;

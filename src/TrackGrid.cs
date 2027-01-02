@@ -87,7 +87,7 @@ internal static class TrackGrid {
             if(gates!=null||faces!=null){
                 var matrix=new double[16];for(int k=0;k<16;k++)matrix[k]=r.ReadSingle();
                 transform=Transform(matrix,parent);
-                if(gates!=null&&Regex.IsMatch(label,@"^AC_TIME_\d+_[LR]$",RegexOptions.IgnoreCase)&&
+                if(gates!=null&&Regex.IsMatch(label,@"^(?:AC_TIME_\d+_[LR]|AC_PIT_\d+)$",RegexOptions.IgnoreCase)&&
                     transform.All(v=>!double.IsInfinity(v)&&!double.IsNaN(v)))gates[label]=transform;
             }else if((label.StartsWith("AC_START_",StringComparison.OrdinalIgnoreCase)||label.StartsWith("AC_PIT_",StringComparison.OrdinalIgnoreCase))
                 &&int.TryParse(label.Substring(label.LastIndexOf('_')+1),out index)&&index>=0&&index<254){
@@ -155,8 +155,34 @@ internal static class TrackGrid {
         }
         return found;
     }
+    static string boxKey;
+    static Dictionary<int,double[]> boxes;
+    internal static Dictionary<int,double[]> PitBoxes(TrackData t){
+        string root=Path.Combine(Visibility.GameDir(),"content","tracks",t.Folder);
+        string key=SectorKey(root,t,-1);
+        lock(sectorMemo){if(boxKey==key)return boxes;}
+        var slots=new Dictionary<int,double[]>();
+        foreach(string f in Files(root,t.Layout)){
+            string path=Path.Combine(root,f);
+            if(!File.Exists(path))continue;
+            var nodes=new Dictionary<string,double[]>(StringComparer.OrdinalIgnoreCase);
+            try{Read(path,f,false,nodes);}
+            catch(Exception ex){
+                if(!(ex is IOException||ex is InvalidDataException||ex is ArgumentException))throw;
+                nodes.Clear();
+                try{Read(path,f,true,nodes);}catch(IOException){continue;}catch(InvalidDataException){continue;}catch(ArgumentException){continue;}
+            }
+            foreach(var item in nodes){
+                int id;
+                if(item.Key.StartsWith("AC_PIT_",StringComparison.OrdinalIgnoreCase)&&int.TryParse(item.Key.Substring(7),out id)&&id>=0&&id<254)
+                    slots[id]=item.Value;
+            }
+        }
+        lock(sectorMemo){boxKey=key;boxes=slots;}
+        return slots;
+    }
     static readonly Dictionary<string,Split> sectorMemo=new Dictionary<string,Split>();
-    internal static void ClearSectors(){lock(sectorMemo)sectorMemo.Clear();}
+    internal static void ClearSectors(){lock(sectorMemo){sectorMemo.Clear();boxKey=null;boxes=null;}}
     static string SectorKey(string root,TrackData t,int option){
         var b=new StringBuilder(root).Append("|").Append(t.Layout).Append("|").Append(option);
         foreach(string f in Files(root,t.Layout).Concat(new[]{Ini(t.Layout),Path.Combine(t.Layout,@"ai\fast_lane.ai")})){
@@ -189,7 +215,7 @@ internal static class TrackGrid {
             catch(InvalidDataException){
                 model.Clear();try{Read(path,f,true,model);}catch(IOException){continue;}catch(InvalidDataException){continue;}
             }
-            foreach(var g in model)gates[g.Key]=g.Value;
+            foreach(var g in model)if(g.Key.StartsWith("AC_TIME_",StringComparison.OrdinalIgnoreCase))gates[g.Key]=g.Value;
         }
         var splits=new List<double>();
         using(var r=new BinaryReader(File.OpenRead(Path.Combine(root,track.Layout,@"ai\fast_lane.ai")))){

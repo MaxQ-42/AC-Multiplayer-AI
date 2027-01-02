@@ -32,8 +32,15 @@ internal sealed class RollPlan {
 }
 partial class Dashboard {
     Label rollTitle,rollValue;
+    DarkCheck inLapSwitch;
     void BuildRollCard(Panel cardPanel,Label title){
-        rollTitle=title;title.Width=294;
+        rollTitle=title;title.Width=181;
+        inLapSwitch=Put(cardPanel,new DarkCheck{Text="赛后回场",Font=Face(9.3f,true),ForeColor=text,Cursor=Cursors.Hand},202,4,112,25);
+        inLapSwitch.CheckedChanged+=(o,e)=>{
+            if(busy||settings==null||settings.inLap==inLapSwitch.Checked)return;
+            settings.inLap=inLapSwitch.Checked;Edited();
+        };
+        tooltip.SetToolTip(inLapSwitch,"回场圈与暖胎圈独立。AI 按各自完赛时间减速，沿可用进站路线返回车位。使用房主 CSP 的回场限速和时限。缺路线时尝试直接回位，真人自行驾驶。下次开房生效。");
         rollValue=Theme.LabelAt(cardPanel,"",18,28,294,38,10.2f,true,Theme.Text);
         var button=Theme.Btn(cardPanel,"分段设置",324,16,128,44,()=>{
             using(var dialog=new RollSetup(settings)){
@@ -47,7 +54,9 @@ partial class Dashboard {
     void UpdateRollCaption(){
         if(rollValue==null||settings==null)return;
         var p=RollPlan.Get(settings);
-        rollTitle.Text=(settings["Rolling"]>=2?"短暖胎 · 双列交错   ·   ":"暖胎圈分段速度   ·   ")+p.Name+(settings["RollCustom"]==1?" 自定义":"");
+        inLapSwitch.Checked=settings.inLap;
+        inLapSwitch.Enabled=!settings.Course.Special;
+        rollTitle.Text=(settings["Rolling"]>=2?"短暖胎":"暖胎分段")+" · "+p.Name+(settings["RollCustom"]==1?" 自定":"");
         rollValue.Text=p.Short;
         rollValue.ForeColor=settings["Rolling"]!=0?Theme.Text:Theme.Dim;
     }
