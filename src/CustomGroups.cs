@@ -35,6 +35,7 @@ public static class GroupStore {
             new GroupEntry{id=F1Calendar.GroupId,name=F1Calendar.GroupName,defaultTrack=F1Calendar.Rounds[0].Keys[0],cars=F1Calendar.Cars,builtIn=true}
         };
         list.AddRange(KunosStreetPacks.GroupEntries());
+        list.Add(DihaoPack.Entry());
         list.Add(new GroupEntry{id=F3Pack.GroupId,name=F3Pack.GroupName,defaultTrack="melbourne-layout_f1_2026",cars=new[]{F3Pack.PrimaryCarId},builtIn=true});
         return list.ToArray();
     }
@@ -146,6 +147,7 @@ public static class GroupStore {
         if(id==F1Calendar.GroupId)return F1Calendar.AvailableCars();
         if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.AvailableCars(id);
         if(id==F3Pack.GroupId)return F3Pack.CarPool();
+        if(id==DihaoPack.Id)return DihaoPack.PlayerCars();
         if(id=="nlsgt"||id=="spa"){
             return Garage.All.Values.Where(v=>v.builtIn&&v.group!="tcr"&&v.group!="lmp2")
                 .OrderBy(g=>g.group=="road"?0:g.group=="sport"?1:2).ThenBy(g=>g.name).Select(g=>g.id).ToArray();

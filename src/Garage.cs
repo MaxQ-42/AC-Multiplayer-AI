@@ -80,7 +80,10 @@ partial class Garage{
                         };
                     }
                 }
-                foreach(var car in d.Values)car.IndexGt();
+                foreach(var car in d.Values){
+                    car.IndexGt();
+                    DihaoPack.Label(car);
+                }
                 catalog=d;
             }
             return catalog;
@@ -122,6 +125,7 @@ partial class Garage{
             if(drivers.Any(k=>!pool.Contains(k)))throw new InvalidDataException("所选车型不属于当前车组。");
             return pool.OrderBy(k=>drivers.Count(x=>x==k)).ToArray();
         }
+        if(id==DihaoPack.Id)return DihaoPack.Opponents();
         if(id==F1Calendar.GroupId)return F1Calendar.AvailableCars();
         if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.AvailableCars(id);
         if(GroupStore.IsDynamic(id)){

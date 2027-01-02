@@ -250,6 +250,7 @@ public partial class RaceSettings {
         if(id==F1Calendar.GroupId)return F1Calendar.Defaults();
         if(KunosStreetPacks.IsPack(id))return KunosStreetPacks.BuildDefaults(id);
         if(id==F3Pack.GroupId)return F3Pack.BuildDefaults();
+        if(id==DihaoPack.Id)return DihaoPack.BuildDefaults();
         var cfg=new RaceSettings();if(id.StartsWith("nls")||id=="tcr")cfg["Grace"]=600;
         string p=Path.Combine(Root,"比赛设置.ini");
         if(File.Exists(p)){
@@ -263,6 +264,7 @@ public partial class RaceSettings {
         cfg.ForRoom(id);cfg.Validate();return cfg;
     }
     public static RaceSettings Load(string id){
+        if(id==DihaoPack.Id)DihaoPack.RequireRacing();
         string p=Profile(id);
         var r=File.Exists(p)?Read(p):Defaults(id);
         r.UpgradeEnduranceGrid(id);
@@ -437,6 +439,7 @@ public static class ProfileSync {
         if(name.Equals(F1Calendar.GroupId+".json",StringComparison.OrdinalIgnoreCase))return true;
         if(KunosStreetPacks.IsProfileFileName(name))return true;
         if(name.Equals(F3Pack.GroupId+".json",StringComparison.OrdinalIgnoreCase))return true;
+        if(name.Equals(DihaoPack.Id+".json",StringComparison.OrdinalIgnoreCase))return true;
         if(RaceSettings.ids.Any(id=>name.Equals(id+".json",StringComparison.OrdinalIgnoreCase)))return true;
         return Regex.IsMatch(name,@"^custom_[a-z0-9_]{2,32}\.json$",RegexOptions.IgnoreCase);
     }

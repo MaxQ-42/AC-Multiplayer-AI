@@ -1162,6 +1162,11 @@ partial class Dashboard:Form{
             if(last>=0)venue=last;
         }
         if(Id==F1Calendar.GroupId&&F1Calendar.AvailableCars().Length==0)venue=0;
+        if(Id==DihaoPack.Id&&(!DihaoPack.HasRacing||TrackData.Find(DihaoPack.Track)==null)){
+            // A removed mod must not prevent opening the launcher or reset the saved grid.
+            venue=0;
+            Shown+=(o,e)=>Problem("帝豪 L 性能版或纽北布局不可用，已临时切换组别。补齐本机内容后可重新选择，原预设保留。");
+        }
         try{settings=RaceSettings.Load(Id);}
         catch(Exception e){
             if(preview)throw;
@@ -1567,6 +1572,14 @@ partial class Dashboard:Form{
             venue=6;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("freeGroup");
             int f3Idx=Array.FindIndex(groupList,g=>g.id==F3Pack.GroupId);
             if(f3Idx>=0){venue=f3Idx;settings=RaceSettings.Load(Id);RefreshForm();ShowPage(6);Snap("f3_2026");}
+#if QA
+            int geely=Array.FindIndex(groupList,g=>g.id==DihaoPack.Id);
+            if(geely>=0&&DihaoPack.PlayerCars().Length==2&&TrackData.Find(DihaoPack.Track)!=null){
+                venue=geely;settings=RaceSettings.Defaults(Id);RefreshForm();
+                ShowPage(0);Snap("dihao_grid");
+                ShowPage(1);SelectBot(14);Snap("dihao_opponents");
+            }
+#endif
             ShowPage(7);
         }
         var rtest=new Race(full,full?"nls":null,false,false);

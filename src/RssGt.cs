@@ -57,6 +57,7 @@ partial class Garage {
     }
     // Only extend the human chooser. The opponent rotation stays in the saved order.
     internal static string[] PlayerPool(GroupEntry g){
+        if(g.id==DihaoPack.Id)return DihaoPack.PlayerCars();
         if(!EnduranceGroup(g.id))return g.cars;
         var all=All;
         return g.cars.Where(all.ContainsKey).Concat(all.Values.Where(c=>c.rssGt).Select(c=>c.id).OrderBy(x=>x,StringComparer.Ordinal))

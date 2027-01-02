@@ -111,6 +111,7 @@ internal static class Setup {
         // Only personal preferences move. Never import peer credentials, executable tools, logs or Steam identities.
         var files=new List<string>{"window-53.txt","比赛设置.ini","房主手动挡.cmpreset","profiles/last-group.txt","profiles/last-page.txt","profiles/custom-groups.json","profiles/free.json","profiles/f3_2026.json","profiles/f1_2027.json","tools/update-sources.json","preferences.txt"};
         files.AddRange(KunosStreetPacks.Packs.Select(p=>"profiles/"+p.Id+".json"));
+        files.Add("profiles/"+DihaoPack.Id+".json");
         files.AddRange(RaceSettings.ids.Select(id=>"profiles/"+id+".json"));
         string oldProfiles=Path.Combine(from,"profiles");
         if(Directory.Exists(oldProfiles)){
