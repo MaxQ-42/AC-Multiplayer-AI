@@ -63,3 +63,37 @@ partial class Garage {
           .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(k=>all[k].rssGt).ToArray();
     }
 }
+
+public partial class RaceSettings {
+    // Only migrate the matching pinned double roster once. Keep the full
+    // model pool available to players and to later manual grid edits.
+    public bool gt3Grid677;
+    internal void UpgradeEnduranceGrid(string id){
+        if(gt3Grid677||!Garage.EnduranceGroup(id))return;
+        gt3Grid677=true;
+        if(aiCount!=20||aiModels.Take(20).Any(string.IsNullOrEmpty)||
+           aiModels.Take(10).Distinct().Count()!=10||
+           !aiModels.Take(10).SequenceEqual(aiModels.Skip(10)))return;
+        int lex=Array.LastIndexOf(aiModels,"lmgt3_lexus_gt3_evo");
+        int gr=Array.LastIndexOf(aiModels,"toyota_gr_gt3");
+        if(lex<10||gr<10)return;
+        var slots=Enumerable.Range(0,humanCount).Select(HumanSlot).ToArray();
+        for(int i=0;i<humanCount;i++){
+            int before=slots[i]-1-slots.Count(slot=>slot<slots[i]);
+            AssignSlot(i,slots[i]-(lex<before?1:0)-(gr<before?1:0));
+        }
+        int next=0;
+        for(int i=0;i<aiCount;i++){
+            if(i==lex||i==gr)continue;
+            aiModels[next]=aiModels[i];aiSkins[next]=aiSkins[i];
+            strength[next]=strength[i];aggression[next]=aggression[i];
+            next++;
+        }
+        aiCount=next;
+        for(;next<MaxAI;next++){
+            aiModels[next]=aiSkins[next]=null;
+            strength[next]=aggression[next]=-1;
+        }
+        FitSlots();
+    }
+}

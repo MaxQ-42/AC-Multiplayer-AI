@@ -262,7 +262,13 @@ public partial class RaceSettings {
         if(id.StartsWith("nls")||id=="tcr")cfg["Laps"]=4;
         cfg.ForRoom(id);cfg.Validate();return cfg;
     }
-    public static RaceSettings Load(string id){string p=Profile(id);var r=File.Exists(p)?Read(p):Defaults(id);r.ForRoom(id);return r;}
+    public static RaceSettings Load(string id){
+        string p=Profile(id);
+        var r=File.Exists(p)?Read(p):Defaults(id);
+        r.UpgradeEnduranceGrid(id);
+        r.ForRoom(id);
+        return r;
+    }
     public static RaceSettings Read(string path){
         if(new FileInfo(path).Length>65536)throw new InvalidDataException("预设文件过大。");
         return ReadString(File.ReadAllText(path));
