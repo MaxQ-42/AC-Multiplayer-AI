@@ -608,6 +608,7 @@ partial class Race : UserControl {
         string forecast=null;
         int previousSession=-1,lastReportedHumans=-1;
         long sampledAt=-30000,forecastAt=-30000,postedAt=-30000;
+        string lastPublished=null;bool lastSlow=false,lastDirect=false,lastLinked=false;
         try{
             BeginJob();
             Begin();sw.Restart();
@@ -629,7 +630,8 @@ partial class Race : UserControl {
                 bool racing=!test&&running&&launched&&verified&&lastReady;
                 long tick=sw.ElapsedMilliseconds;
                 bool starting=!verified&&!running&&tick<10000;
-                bool refreshPeer=net!=null&&(starting?tick-sampledAt>=750:!racing||sampledPeer==null||tick-sampledAt>=(background?30000:5000));
+                bool backgroundHost=racing&&host&&background&&lastReportedHumans==1;
+                bool refreshPeer=net!=null&&(starting?tick-sampledAt>=750:!racing||(sampledPeer==null&&!backgroundHost)||tick-sampledAt>=(background?30000:5000));
                 if(refreshPeer){
                     sampledAt=tick;sampledPeer=null;sampledHub=false;
                     try{sampledPeer=PeerInfo(out sampledHub);}catch{}
@@ -746,10 +748,17 @@ partial class Race : UserControl {
                 bool quiet=stable&&background;
                 if(summary!=prevReport&&(test||transition||sw.ElapsedMilliseconds-written>(quiet?30000:5000)||prevReport=="")){Save(summary);prevReport=summary;written=sw.ElapsedMilliseconds;}
                 // Never defer entry, recovery, session changes or membership transitions.
-                bool publish=!quiet||!lastBackground||refreshPeer||tick-postedAt>=10000;
+                // Keep polling the server during a race. Avoid invoking the WinForms
+                // tree and touching preview caches when an obscured dashboard is unchanged.
+                bool change=slow!=lastSlow||direct!=lastDirect||linked!=lastLinked;
+                bool publish=!quiet||!lastBackground||running!=wasRunning||transition||change||auto||lost||
+                    (summary!=lastPublished&&(refreshPeer||tick-postedAt>=10000))||tick-postedAt>=30000;
                 lastReady=ready;lastReportedHumans=human;lastBackground=background;
                 previousSession=ready?s.session:-1;
-                if(publish)postedAt=tick;
+                if(publish){
+                    postedAt=tick;lastPublished=summary;
+                    lastSlow=slow;lastDirect=direct;lastLinked=linked;
+                }
                 if(publish)Post(delegate{
                     if(ui.Reconnecting&&!lost)ui.note.Text="已恢复联系，正在核对入场信息。";
                     ui.Reconnecting=lost;

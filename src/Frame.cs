@@ -38,7 +38,7 @@ partial class Dashboard {
     void SetEcoPriority(bool low){
         if(preview||ecoPriority==low)return;
         ecoPriority=low;
-        try{Process.GetCurrentProcess().PriorityClass=low?ProcessPriorityClass.BelowNormal:ProcessPriorityClass.Normal;}catch{}
+        try{using(var p=Process.GetCurrentProcess())p.PriorityClass=low?ProcessPriorityClass.BelowNormal:ProcessPriorityClass.Normal;}catch{}
     }
     void SetBackground(bool value){
         background=value;
@@ -68,7 +68,7 @@ partial class Dashboard {
                     lastEcoTrim=now;
                     try{
                         GC.Collect(2,GCCollectionMode.Optimized,false);
-                        SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle,(IntPtr)(-1),(IntPtr)(-1));
+                        using(var p=Process.GetCurrentProcess())SetProcessWorkingSetSize(p.Handle,(IntPtr)(-1),(IntPtr)(-1));
                     }catch{}
                 }
             }

@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 internal static class RaceView {
     static readonly object gate=new object();
     static readonly Encoding Raw=Encoding.GetEncoding(28591);
-    static readonly string[] Files={"general.ini","particles_fx.ini"};
+    static readonly string[] Files={"general.ini","particles_fx.ini","graphics_adjustments.ini"};
     static string Personal {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),@"Assetto Corsa\cfg\extension");}}
     static string Journal {get{return Path.Combine(AppFiles.Root,"view-recovery");}}
     internal static void Start(){
@@ -43,13 +43,43 @@ internal static class RaceView {
     static string Smoke(string source){
         return Patch(source,"SMOKE",new[]{"NEW_HEATING=1","LONG_LASTING_SMOKE=0","HEATING_EXTRA=0","HEATING_EXTRA2=0"});
     }
+    static bool HasKey(string text,string section,string key){
+        string current="";
+        foreach(string row in text.Split('\n')){
+            string s=row.TrimStart('\u00ef','\u00bb','\u00bf',' ','\t');
+            if(s.StartsWith("[")){
+                int end=s.IndexOf(']');
+                current=end>0?s.Substring(1,end-1).Trim():"";
+            }else if(current.Equals(section,StringComparison.OrdinalIgnoreCase)){
+                int at=s.IndexOf('=');
+                if(at>0&&s.Substring(0,at).Trim().Equals(key,StringComparison.OrdinalIgnoreCase))return true;
+            }
+        }
+        return false;
+    }
+    static string AddDefault(string text,string section,string key){
+        return HasKey(text,section,key)?text:Patch(text,section,new[]{key+"=1"});
+    }
+    static string Interior(string text,bool cockpit,bool driver){
+        // Never skip the first exterior LOD or change the player's cockpit, draw
+        // distance, reflections, resolution, texture limits or visible car count.
+        if(cockpit)text=AddDefault(text,"LODS","COCKPIT_LR_FIX");
+        if(driver)text=AddDefault(text,"LODS","DRIVER_LR_FIX");
+        return text;
+    }
+    static string ReplayMemory(string text){
+        return AddDefault(text,"OPTIMIZATIONS_MEMORY","GRADUAL_REPLAYS_COMMIT");
+    }
     static bool WrittenHere(string old,string original,int index){
         if(old==original)return true;
         if(index==1)return old==Smoke(original);
+        if(index==2)return old==Interior(original,true,true)||old==Interior(original,true,false)||old==Interior(original,false,true);
         // Also recognize an interrupted session from 6.7.5, even after a CSP update.
         string[] names={"","PHYSICS_EXPERIMENTS","OTHER_EXPERIMENTS"};
-        foreach(string a in names)foreach(string b in names)
-            if(old==Display(original,a,b))return true;
+        foreach(string a in names)foreach(string b in names){
+            var shown=Display(original,a,b);
+            if(old==shown||old==ReplayMemory(shown))return true;
+        }
         return false;
     }
     static string Patch(string source,string name,string[] values){
@@ -99,7 +129,12 @@ internal static class RaceView {
                     if(File.Exists(record))continue;
                     string stock=File.ReadAllText(Path.Combine(defaults,file));
                     if(i==1&&(!stock.Contains("NEW_HEATING")||!stock.Contains("LONG_LASTING_SMOKE")))continue;
-                    string changed=i==0?Display(old,SectionFor(stock,"EXTRAPOLATE_STATE"),SectionFor(stock,"ADAPTIVE_REMOTE_FACTOR")):Smoke(old);
+                    string changed;
+                    if(i==0){
+                        changed=Display(old,SectionFor(stock,"EXTRAPOLATE_STATE"),SectionFor(stock,"ADAPTIVE_REMOTE_FACTOR"));
+                        if(HasKey(stock,"OPTIMIZATIONS_MEMORY","GRADUAL_REPLAYS_COMMIT"))changed=ReplayMemory(changed);
+                    }else if(i==1)changed=Smoke(old);
+                    else changed=Interior(old,HasKey(stock,"LODS","COCKPIT_LR_FIX"),HasKey(stock,"LODS","DRIVER_LR_FIX"));
                     if(changed==old)continue;
                     Directory.CreateDirectory(backup);
                     if((File.GetAttributes(backup)&FileAttributes.ReparsePoint)!=0)continue;

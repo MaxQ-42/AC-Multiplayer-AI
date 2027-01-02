@@ -56,8 +56,9 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
     // near a player, in a formation lap or while the original planner requires braking.
     internal static bool FormationActive;
     bool disabled;
+    readonly List<EntryCar> people=new(20);
     bool HumanNear(AiState ai){
-        foreach(var other in manager.EntryCars){
+        foreach(var other in people){
             if(other.AiControlled||other.Client?.HasSentFirstUpdate!=true||other.IsSpectator)continue;
             if(Vector3.DistanceSquared(other.Status.Position,ai.Status.Position)<45*45)return true;
         }
@@ -73,7 +74,11 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
         if(state==null||state.Configuration.Type!=SessionType.Race||state.SessionTimeMilliseconds<5200||
            state.IsStoppedByRaceControl||now-lastTick<30)return;
         lastTick=now;
-        cars.Clear();foreach(var car in manager.EntryCars)if(car.AiControlled)car.GetInitializedStates(cars);
+        cars.Clear();people.Clear();
+        foreach(var car in manager.EntryCars){
+            if(car.AiControlled)car.GetInitializedStates(cars);
+            else people.Add(car);
+        }
         foreach(var car in cars){
             if(state.Results?[car.EntryCar.SessionId].HasCompletedLastLap==true||Approach(car,now)||HumanNear(car))continue;
             byte id=car.EntryCar.SessionId;

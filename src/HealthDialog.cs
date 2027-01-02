@@ -148,7 +148,7 @@ internal static class NetworkDialog {
             Theme.LabelAt(box,"程序自动完成配对和端口配置。直连不稳定时，双方可改为仅中转后重开房间。中转依赖可用节点，可能增加延迟。",16,57,482,67,10,false,Theme.Dim);
             var toggle=Theme.Add(w,new DarkCheck{Text="启动后直接加入朋友",Checked=UserChoices.Join,Font=Theme.Face(11,true),ForeColor=Theme.Text,Cursor=Cursors.Hand},25,212,500,35);
             Theme.LabelAt(w,"关闭时默认打开车库。开启后随时可断开连接，自己开房。\r\n设置从下次连接或启动时生效，当前比赛不受影响。",24,250,508,55,9.6f,false,Theme.Dim);
-            var view=Theme.Add(w,new DarkCheck{Text="联机时优化远车平滑与轮胎烟雾，结束后恢复",Checked=UserChoices.View,Font=Theme.Face(10,true),ForeColor=Theme.Text,Cursor=Cursors.Hand},25,311,512,35);
+            var view=Theme.Add(w,new DarkCheck{Text="联机时优化远车平滑、烟雾、对手座舱与内存，结束后恢复",Checked=UserChoices.View,Font=Theme.Face(10,true),ForeColor=Theme.Text,Cursor=Cursors.Hand},25,311,512,35);
             Theme.Btn(w,"取消",270,377,116,40,w.Close,false);
             Theme.Btn(w,"保存设置",397,376,144,42,()=>{UserChoices.Set(toggle.Checked,mode.SelectedIndex==1,view.Checked);w.Close();},true);
             w.ShowDialog(owner);

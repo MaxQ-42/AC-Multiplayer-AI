@@ -240,9 +240,12 @@ internal sealed class TyreResponse : IDisposable {
         across=(r-along*axis).Length();
         return float.IsFinite(along+across);
     }
+    readonly List<EntryCar> people=new(20);
     long previous;
     public void MeasureWake(List<AiState> cars,EntryCarManager manager,long now,SessionState? race){
         float dt=Math.Clamp((now-previous)*.001f,.001f,.1f);previous=now;
+        people.Clear();
+        foreach(var driver in manager.EntryCars)if(!driver.AiControlled)people.Add(driver);
         foreach(var ai in cars){
             byte sid=ai.EntryCar.SessionId;
             var mem=pass[sid];mem.dragRelief=mem.drag=0;Wake[sid]=0;
@@ -286,7 +289,7 @@ internal sealed class TyreResponse : IDisposable {
                 else if(cover>second)second=cover;
             }
             foreach(var other in cars)if(other!=ai&&other.Initialized)Consider(other.Status.Position,other.Status.Velocity);
-            foreach(var other in manager.EntryCars)
+            foreach(var other in people)
                 if(!other.AiControlled&&other.Client?.HasSentFirstUpdate==true&&!other.IsSpectator)
                     Consider(other.Status.Position,other.Status.Velocity);
             float total=Math.Min(1,best+.18f*second);
@@ -1940,7 +1943,39 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
         float decel=Math.Min(.85f,available)*brake;
         return Math.Min(bound,exit+2*length*decel/1.10f);
     }
-    static float Preview(AiState ai){
+    // The radius and crest for a given route point are immutable once the
+    // layout is attached. Only keep a short window. Never cache a car's
+    // braking distance, grip, lateral clearance, target speed or vehicle state.
+    sealed class RoadWindow {
+        internal struct Cell {
+            public int key;
+            public float source,radius,crest;
+        }
+        readonly Cell[] cells=new Cell[512];
+        RaceSplineLayout? route;
+        AssettoServer.Server.Ai.Splines.AiSpline? sourcePoints;
+        public void Bind(RaceSplineLayout layout,AssettoServer.Server.Ai.Splines.AiSpline points){
+            if(ReferenceEquals(route,layout)&&ReferenceEquals(sourcePoints,points))return;
+            route=layout;sourcePoints=points;Array.Clear(cells);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ref readonly Cell Read(int index,float raw){
+            ref var c=ref cells[index & 511];
+            if(c.key!=index+1||c.source!=raw){
+                float r=Radius(route!,index,raw);
+                float crest=Crest(route!,index);
+                c=new Cell {key=index+1,source=raw,radius=r,crest=crest};
+            }
+            return ref c;
+        }
+    }
+    readonly RoadWindow?[] roads=new RoadWindow?[256];
+    RoadWindow BindRoad(EntryCar car,RaceSplineLayout layout,AssettoServer.Server.Ai.Splines.AiSpline points){
+        var road=roads[car.SessionId]??=new RoadWindow();
+        road.Bind(layout,points);
+        return road;
+    }
+    float Preview(AiState ai){
         if(Layout(ai) is not {} layout||layout.IsPointToPoint)return 0;
         var points=Spline(ai).Points;
         var car=ai.EntryCar;
@@ -1949,13 +1984,17 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
         if(!(brake>1&&brake<=40))return 0;
         float horizon=v*v/(1.54f*brake)+22;
         int j=ai.CurrentSplinePointId,count=0;
+        var road=BindRoad(car,layout,Spline(ai));
+        float factor=9.81f*car.AiCorneringSpeedFactor;
         Span<(float grip,float length)> path=stackalloc (float,float)[384];
         while(horizon>=0&&count<path.Length){
             if((uint)j>=points.Length)return 0;
             ref readonly var p=ref points[j];
-            float r=Radius(layout,j,p.Radius);
-            if(!(r>0&&p.Length>0)||p.JunctionStartId>=0)return 0;
-            float grip=Math.Min(Crest(layout,j),9.81f*car.AiCorneringSpeedFactor*(r-Math.Min(off,r*.5f)));
+            if(!(p.Length>0)||p.JunctionStartId>=0)return 0;
+            ref readonly var at=ref road.Read(j,p.Radius);
+            float r=at.radius;
+            if(!(r>0))return 0;
+            float grip=Math.Min(at.crest,factor*(r-Math.Min(off,r*.5f)));
             if(!(grip>0))return 0;
             path[count++]=(grip,p.Length);
             horizon-=p.Length;j=p.NextId;
@@ -1995,6 +2034,7 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
     long lastLane,green;
     readonly AiState?[] opponent=new AiState?[256];
     readonly float[] lanePlan=new float[256];
+    readonly List<EntryCar> people=new(20);
     static float SpeedRatio(AiState a,AiState b){
         var p=a.EntryCar.RaceVehicleProfile;var q=b.EntryCar.RaceVehicleProfile;
         return p!=null&&q!=null&&p.MassKg>0&&q.PowerKw>0?p.PowerKw*q.MassKg/(q.PowerKw*p.MassKg):1;
@@ -2037,11 +2077,13 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
         float speed=ai.CurrentSpeed,dist=0,next=0;
         int j=ai.CurrentSplinePointId;
         float g=9.81f*ai.EntryCar.AiCorneringSpeedFactor;
+        var road=BindRoad(ai.EntryCar,layout,Spline(ai));
         for(int i=0;i<800&&dist<until&&((uint)j<pts.Length);i++){
             ref readonly var p=ref pts[j];
             if(p.Length<=.02f||p.JunctionStartId>=0||p.SideLeft+p.SideRight<span+2*margin)break;
-            float r=Radius(layout,j,p.Radius)-Math.Abs(lane);
-            float v2=Math.Min(g*r*.955f,Crest(layout,j));
+            ref readonly var at=ref road.Read(j,p.Radius);
+            float r=at.radius-Math.Abs(lane);
+            float v2=Math.Min(g*r*.955f,at.crest);
             if(r<85||v2<speed*speed){
                 float brake=Math.Max(4,ai.EntryCar.AiDeceleration);
                 dist-=Math.Max(0,speed*speed-v2)/(1.47f*brake);break;
@@ -2090,7 +2132,7 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
             Math.Abs(ai.SteeringAngleRadians)>.028f||Math.Abs(x)>1.4f||ai.TargetSpeed<v-2||Cooldown(ai)>now+250))return;
         var f=Vector3.Normalize(ai.Status.Velocity);
         bool blocked=false;
-        foreach(var human in manager.EntryCars)
+        foreach(var human in people)
             if(!human.AiControlled&&!human.IsSpectator&&human.Client?.HasSentFirstUpdate==true&&
                Vector3.DistanceSquared(human.Status.Position,ai.Status.Position)<110*110)blocked=true;
         if(move.lead==null){
@@ -2237,7 +2279,7 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
         float want=Math.Min(cap,corner);
         float brake=Math.Max(4,car.AiDeceleration);
         bool following=false;
-        foreach(var h in manager.EntryCars){
+        foreach(var h in people){
             if(h.AiControlled||h.IsSpectator||h.Client?.HasSentFirstUpdate!=true)continue;
             var r=h.Status.Position-ai.Status.Position;
             if(r.LengthSquared()>120*120||Vector3.Dot(r,f)<-8)continue;
@@ -2295,13 +2337,17 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
             long ms=race.SessionTimeMilliseconds;
             if(ms<100)return;
             if(race!=current){
-                Array.Clear(due);Array.Clear(refresh);current=race;
+                Array.Clear(due);Array.Clear(refresh);Array.Clear(roads);current=race;
                 green=ms;foreach(var move in run){move.lead=null;move.retry=0;}
             }
             float laneDt=Math.Clamp((ms-lastLane)*.001f,0,.05f);
             lastLane=ms;
             active.Clear();
-            foreach(var c in manager.EntryCars)if(c.AiControlled)c.GetInitializedStates(active);
+            people.Clear();
+            foreach(var c in manager.EntryCars){
+                if(c.AiControlled)c.GetInitializedStates(active);
+                else people.Add(c);
+            }
             Array.Clear(opponent);
             if(ms>10700&&ms-green>=13200){
                 long now=sessions.ServerTimeMilliseconds;
@@ -2337,7 +2383,7 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
                 if(!(want>v+.2f))continue;
                 var f=Vector3.Normalize(ai.Status.Velocity);
                 bool clear=true;
-                foreach(var human in manager.EntryCars){
+                foreach(var human in people){
                     if(human.AiControlled||human.IsSpectator||human.Client?.HasSentFirstUpdate!=true)continue;
                     var r=human.Status.Position-ai.Status.Position;
                     float gap=Vector3.Dot(r,f);
