@@ -24,6 +24,15 @@ internal static class DrivingGuide {
         var trail=Read(a,"PEDALS","TRAIL_HINT",.75,0,1.5);
         var aero=Read(a,"PHYSICS_HINTS","AERO_HINT",1,.2,1.5);
         var cut=Read(a,"GEARS","GAS_CUTOFF_TIME",0,0,.6);
+        double drvUp=Read(d,"GEARBOX","CHANGE_UP_TIME",0,0,600);
+        if(drvUp>=15)cut=Math.Min(.24,drvUp*.001);
+        else if(cut<=.001){
+            cut=Read(d,"AUTO_SHIFTER","GAS_CUTOFF_TIME",0,0,.6);
+            if(cut<=.001){
+                double msCut=Read(d,"GEARBOX","AUTO_CUTOFF_TIME",0,0,600);
+                if(msCut>=15)cut=Math.Min(.24,msCut*.001);
+            }
+        }else cut=Math.Min(.24,cut*.5);
         var lateral=Read(t,"FRONT","DY_REF",Read(t,"FRONT","DY0",0,.65,3.5),.65,3.5);
         var drive=Regex.Match(d,@"(?im)^[ \t]*TYPE[ \t]*=[ \t]*(FWD|RWD|AWD2?)\b").Groups[1].Value.ToUpperInvariant();
         if(brake<0&&up==0&&lateral==0)return;

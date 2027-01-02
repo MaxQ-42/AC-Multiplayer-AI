@@ -81,9 +81,10 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
             if(aggression<.45f||car.CurrentSpeed<19||car.InitialMaxSpeed<38)continue;
             if(Drivers?[id] is {Available:true} driver){
                 int at=car.CurrentSplinePointId;
-                if((uint)at>=driver.Route.Caution.Length||driver.Route.Caution[at]||driver.Load>.39f)continue;
+                bool flatBank=Math.Abs(car.SteeringAngleRadians)<.022f&&car.CurrentSpeed>55f;
+                if((uint)at>=driver.Route.Caution.Length||driver.Route.Caution[at]||(driver.Load>.39f&&!flatBank))continue;
             }
-            if(car.IsOvertaking||car.TargetSpeed<car.CurrentSpeed)continue;
+            if(car.IsOvertaking||car.TargetSpeed<car.CurrentSpeed-.8f)continue;
             float gap=car.ClosestAiObstacleDistance;
             if(gap<6.5f||gap>51||now-lastTry[id]<640-450*aggression||Math.Abs(car.SteeringAngleRadians)>.05f)continue;
             lastTry[id]=now;
@@ -91,12 +92,22 @@ public sealed class Attack(ACServer server,EntryCarManager manager,SessionManage
             float dist=Read<float>(obs,"ClearanceMeters");
             if(dist<6.5f||dist>51||Read<bool>(obs,"IsStoppedCluster"))continue;
             var part=Read<object>(obs,"Participant");
-            if(Read<int>(obs,"ClusterSize")!=1||Read<float>(part,"Speed")>car.CurrentSpeed+1.0f||
-               Read<float>(part,"Speed")<16||(bool)passed.Invoke(car,new object[]{false})!)continue;
+            var leadAi=Read<AiState?>(part,"AiState");
+            float leadSpeed=Read<float>(part,"Speed");
+            if(Read<int>(obs,"ClusterSize")!=1||leadSpeed>car.CurrentSpeed+1.0f||
+               leadSpeed<16||(leadAi!=null&&leadAi.TargetSpeed<leadAi.CurrentSpeed-1.2f)||
+               (bool)passed.Invoke(car,new object[]{false})!)continue;
             // Do not make the other car lift to manufacture an overtake.
-            float closing=car.CurrentSpeed-Read<float>(part,"Speed");
-            if(closing<1.0f||dist>Math.Min(51,10+closing*(4+3.7f*aggression)))continue;
-            float ahead=ClearDistance(car.CurrentSpeed,closing,dist,aggression);
+            float closing=car.CurrentSpeed-leadSpeed;
+            float wake=NJFormation.TyreResponse.Wake[id];
+            bool fasterCar=false;
+            if(car.EntryCar.RaceVehicleProfile is {} ownP&&leadAi?.EntryCar.RaceVehicleProfile is {} leadP&&
+               ownP.MassKg>100&&leadP.MassKg>100)
+                fasterCar=ownP.PowerKw/ownP.MassKg>leadP.PowerKw/leadP.MassKg*1.03f;
+            bool draftAttack=dist<=19.5f&&closing>=-.10f&&(wake>=.28f||fasterCar);
+            if(!draftAttack&&(closing<.70f||dist>Math.Min(51,10+closing*(4+3.7f*aggression))))continue;
+            float effClosing=draftAttack?Math.Max(closing,1.5f):closing;
+            float ahead=ClearDistance(car.CurrentSpeed,effClosing,dist,aggression);
             if(!float.IsFinite(ahead)||(bool)line.Invoke(car,new object?[]{ahead,null})!)continue;
             requested++;
             if((bool)begin.Invoke(car,new object[]{obs,false})!){

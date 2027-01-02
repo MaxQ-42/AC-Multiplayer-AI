@@ -41,21 +41,30 @@ public sealed class FormationModule : AssettoServerModule {
         if(fields[10]=="1" && fields[0]=="rt_daytona" && fields[11]=="layout_imsa_2026")
             builder.RegisterType<Banking>().As<IHostedService>().SingleInstance();
         if(fields[4]=="1")builder.RegisterType<NJAttack.Attack>().As<IHostedService>().SingleInstance();
-        if(fields[3]=="0"||fields[10]=="1")builder.RegisterType<GridRelease>().As<IHostedService>().SingleInstance();
+        builder.RegisterType<GridRelease>().As<IHostedService>().SingleInstance();
         builder.RegisterType<MotionService>().As<IHostedService>().AsSelf().SingleInstance();
     }
 }
 
 // Recompute only the values sent for server-controlled race cars. The
 // rigid-body origin, wheel colliders, tyre forces and human packets are untouched.
-public sealed class Presentation(ACServer server,EntryCarManager manager,SessionManager sessions,RaceBotPhysicsWorld? physics=null):IHostedService {
+public sealed class Presentation(ACServer server,EntryCarManager manager,SessionManager sessions,RaceBotPhysicsWorld? physics=null,CSPServerExtraOptions? cspExtra=null):IHostedService {
     readonly List<AiState> active=new(40);
     delegate bool Probe(Vector3 point,out float height,out Vector3 normal,bool physicalOnly);
     Probe? sample;
     bool announced;
     TyreResponse? tyres;
     DriverGuide? guide;
+    void AddSlipstreamRule(AssettoServer.Network.Tcp.ACTcpClient client,CSPServerExtraOptionsSendingEventArgs args){
+        var text=args.Builder.ToString();
+        if(!text.Contains("SLIPSTREAM_MULT",StringComparison.OrdinalIgnoreCase)){
+            args.Builder.AppendLine();
+            args.Builder.AppendLine("[EXTRA_RULES]");
+            args.Builder.AppendLine("SLIPSTREAM_MULT = 1");
+        }
+    }
     public Task StartAsync(CancellationToken token){
+        if(cspExtra!=null)cspExtra.CSPServerExtraOptionsSending+=AddSlipstreamRule;
         if(physics!=null){
             if(Banking.MatchesCourse()){
                 try{
@@ -68,13 +77,13 @@ public sealed class Presentation(ACServer server,EntryCarManager manager,Session
                 string flag=Path.Combine(AppContext.BaseDirectory,"formation-662.drive");
                 bool advanced=File.Exists(flag)&&File.ReadAllText(flag).Trim()=="1";
                 try{guide=DriverGuide.Open();NJAttack.Attack.Drivers=guide;}catch(Exception ex){Log.Warning(ex,"[Driver] original planner, driver hints skipped");}
-                if(advanced||guide!=null)tyres=new TyreResponse(physics,advanced,guide);
+                tyres=new TyreResponse(physics,advanced,guide);
             }catch(Exception ex){Log.Warning(ex,"[Drive] using original tyre response");}
             server.Update+=Output;
         }
         return Task.CompletedTask;
     }
-    public Task StopAsync(CancellationToken token){server.Update-=Output;tyres?.Dispose();guide?.Close();NJAttack.Attack.Drivers=null;return Task.CompletedTask;}
+    public Task StopAsync(CancellationToken token){if(cspExtra!=null)cspExtra.CSPServerExtraOptionsSending-=AddSlipstreamRule;server.Update-=Output;tyres?.Dispose();guide?.Close();NJAttack.Attack.Drivers=null;return Task.CompletedTask;}
     public static byte Wheel(float linear,float radius){
         if(!float.IsFinite(linear)||!float.IsFinite(radius)||radius<.12f||Math.Abs(linear)<.15f)return 100;
         float code=MathF.Log10(1+MathF.Abs(linear)/radius)*20;
@@ -193,9 +202,11 @@ internal sealed class TyreResponse : IDisposable {
         step.ConstraintsSolved+=Record;
         if(advanced)Log.Information("[Drive] tyre relaxation and axle load response active");
     }
+    internal static readonly float[] Wake=new float[256];
     public void Dispose(){
         step.BeforeCollisionDetection-=Forces;
         step.ConstraintsSolved-=Record;
+        Array.Clear(Wake);
     }
     void Fault(Exception ex){Dispose();Log.Warning(ex,"[Drive] restoring stock solver inputs");}
     // Read momentum after contacts so a crash, restart or human taking a
@@ -212,34 +223,42 @@ internal sealed class TyreResponse : IDisposable {
             }
         }catch(Exception ex){Fault(ex);}
     }
-    // Model the isolated-car drag term used by RaceBotVehicleDynamics.
-    // Only the closest aligned wake counts. No adjustment at all when alone.
+    // Model AC-like aerodynamic slipstream drag relief against the car's own
+    // aero drag term (active in all physics modes). Zero adjustment when solo.
     public void MeasureWake(List<AiState> cars,EntryCarManager manager){
-        if(!advanced)return;
         foreach(var ai in cars){
-            var mem=pass[ai.EntryCar.SessionId];mem.dragRelief=0;
-            if(NJAttack.Attack.FormationActive||!mem.ready||ai.CurrentSpeed<40||
+            byte sid=ai.EntryCar.SessionId;
+            var mem=pass[sid];mem.dragRelief=0;Wake[sid]=0;
+            if(NJAttack.Attack.FormationActive||!mem.ready||ai.CurrentSpeed<26||
                 ai.EntryCar.RaceVehicleProfile is not {} profile||profile.TopSpeedMs<20||profile.MassKg<100)continue;
             var p=ai.Status.Position;var v=ai.Status.Velocity;
-            if(v.LengthSquared()<1400||Math.Abs(ai.SteeringAngleRadians)>.04f)continue;
+            if(v.LengthSquared()<676||Math.Abs(ai.SteeringAngleRadians)>.08f)continue;
             var forward=Vector3.Normalize(v);
-            float best=0;
+            float reach=Math.Clamp(22f+ai.CurrentSpeed*.55f,26f,68f);
+            float best=0,second=0;
             void Consider(Vector3 at,Vector3 speed){
                 var diff=at-p;
                 float d=Vector3.Dot(diff,forward);
-                if(d<6||d>=46||Vector3.Dot(speed,forward)<ai.CurrentSpeed-6)return;
+                if(d<5.5f||d>=reach||Vector3.Dot(speed,forward)<ai.CurrentSpeed-10f)return;
                 float side=(diff-d*forward).Length();
-                if(side>=2.1f)return;
-                float cover=(1-side/2.1f)*Math.Clamp((46-d)/37f,0,1);
-                best=Math.Max(best,cover);
+                if(side>=2.45f)return;
+                float u=side/2.45f;
+                float lat=1f-u*u;
+                float lon=MathF.Pow(Math.Clamp((reach-d)/Math.Max(12f,reach-8f),0f,1f),.85f);
+                float cover=lat*lon;
+                if(cover>best){second=best;best=cover;}
+                else if(cover>second)second=cover;
             }
             foreach(var other in cars)if(other!=ai)Consider(other.Status.Position,other.Status.Velocity);
             foreach(var other in manager.EntryCars)
                 if(!other.AiControlled&&other.Client?.HasSentFirstUpdate==true&&!other.IsSpectator)
                     Consider(other.Status.Position,other.Status.Velocity);
+            float total=Math.Min(1.15f,best+.25f*second);
+            Wake[sid]=total;
+            if(total<=.01f)continue;
             float top=profile.TopSpeedMs;
             float drag=profile.PowerKw*820*ai.CurrentSpeed*ai.CurrentSpeed/(profile.MassKg*top*top*top);
-            mem.dragRelief=Math.Min(.8f,drag*.20f*best);
+            mem.dragRelief=Math.Min(1.45f,drag*.30f*total);
         }
     }
     void Forces(float dt,BepuUtilities.IThreadDispatcher? dispatcher){
@@ -264,8 +283,10 @@ internal sealed class TyreResponse : IDisposable {
                 right=Vector3.Normalize(right);
                 var driver=drivers?[id(obj)];
                 float pedal=driver?.Pedal(v,dt)??1;
+                float wake=drive>=-.05f&&cmd.TargetSpeed>=v-.15f?mem.dragRelief*pedal:0;
                 if(!advanced){
-                    if(drive>0&&pedal<1)b.ApplyLinearImpulse(fwd*((pedal-1)*drive*dt*kg));
+                    float adjust=(drive>0?(pedal-1)*drive:0)+wake;
+                    if(Math.Abs(adjust)>1e-4f)b.ApplyLinearImpulse(fwd*(adjust*dt*kg));
                     continue;
                 }
                 // Keep a fraction of real pre-correction lateral momentum.
@@ -287,7 +308,6 @@ internal sealed class TyreResponse : IDisposable {
                 // power, prolong throttle, or delay the planner's braking.
                 float torque=drive>0?Math.Min(drive*pedal,mem.throttle+dt*28f):drive;
                 mem.throttle=Math.Max(0,torque);
-                float wake=drive>0&&cmd.TargetSpeed>v+.5f?mem.dragRelief*pedal:0;
                 var delta=right*restitution+fwd*((torque-drive+wake)*dt)*Math.Clamp((v-2)/4,0,1);
                 float ay=Math.Clamp((current+restitution-prev)/dt,-grip,grip);
                 // Apply the contact-patch moment to the chassis, allowing the
@@ -1222,13 +1242,13 @@ internal sealed class DriverGuide {
             int g=0;
             while(g<ShiftMs.Length&&v>=ShiftMs[g])g++;
             if(Gear>=0&&g<Gear&&v>.94f*ShiftMs[Gear-1])g=Gear;
-            if(Gear>=0&&g==Gear+1&&Wait<=0){Shift=Math.Min(.20f,Data.Cut*.28f);Wait=.55f;}
+            if(Gear>=0&&g==Gear+1&&Wait<=0){Shift=Data.Cut>.005f?Math.Clamp(Data.Cut*.85f,.02f,.16f):0f;Wait=.50f;}
             Gear=g;Wait=Math.Max(0,Wait-dt);
             float demand=Data.Drive=="FWD"?.52f:Data.Drive.StartsWith("AWD",StringComparison.Ordinal)?.22f:.36f;
             float expert=Math.Clamp((State.EntryCar.RaceDifficulty-.88f)/.12f,0,1);
             float request=1-demand*Math.Clamp((Load-.48f-.16f*expert)/(.52f-.16f*expert),0,1);
-            request=Math.Min(request,1-Lift);if(Shift>0){request=Math.Min(request,.18f);Shift=Math.Max(0,Shift-dt);}
-            Throttle=Math.Clamp(request,Throttle-dt*20,Throttle+dt*(7+4*expert));
+            request=Math.Min(request,1-Lift);if(Shift>0){request=Math.Min(request,.15f);Shift=Math.Max(0,Shift-dt);}
+            Throttle=Math.Clamp(request,Throttle-dt*24,Throttle+dt*(8+5*expert));
             return Math.Clamp(Throttle,0,1);
         }
     }
@@ -1833,6 +1853,7 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
     static extern float Radius(RaceSplineLayout layout,int at,float fallback);
     [UnsafeAccessor(UnsafeAccessorKind.Method,Name="CrestSpeedSquared")]
     static extern float Crest(RaceSplineLayout layout,int at);
+    readonly bool standing=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|')[3]=="0";
     readonly bool daytona=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"formation-662.txt")).Trim().Split('|')[10]=="1"&&Banking.MatchesCourse();
     readonly float[] normal=new float[256],push=new float[256];
     readonly long[] refresh=new long[256];
@@ -1874,8 +1895,73 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
         }
         return (MathF.Sqrt(a)*k,MathF.Sqrt(b)*k);
     }
-    // Only a clear road, the verified Daytona layout and high-skill prototypes.
-    // Keep a safety margin even at 100%. No override of throttle against a lead.
+    // Allow natural straight-line drafting instead of lifting at ~31 m, and
+    // prevent false-positive BrakingQueue waves when a moving car ahead is
+    // 25-45 m away entering a normal corner. Strictly obeys corner braking
+    // preview and true relative stopping distance.
+    void DraftFollow(AiState ai,long ms){
+        var car=ai.EntryCar;var v=ai.CurrentSpeed;
+        if(v<18||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
+           car.RaceVehicleProfile is not {} profile||Math.Abs(ai.SteeringAngleRadians)>.075f||
+           ai.Status.Velocity.LengthSquared()<300)return;
+        if(daytona&&ai.CurrentSplinePointId is >=2000 and <=2620)return;
+        byte id=car.SessionId;
+        var driver=NJAttack.Attack.Drivers?[id];
+        if(driver is {Available:true}&&(driver.Lift>.01f||driver.Cushion>.01f))return;
+        if(ms>=refresh[id]){
+            float eff=daytona&&car.RaceDifficulty>.90f?Math.Clamp((car.RaceDifficulty-.90f)*10,0,1):0f;
+            (normal[id],push[id])=Preview(ai,eff);
+            refresh[id]=ms+25;
+        }
+        float cornerLimit=daytona&&push[id]>normal[id]?push[id]:normal[id];
+        if(!(cornerLimit>v-.3f))return;
+        bool flatBank=Math.Abs(ai.SteeringAngleRadians)<.028f&&cornerLimit>v+3.5f;
+        if(driver is {Available:true}&&driver.Load>.42f&&!flatBank)return;
+        float wake=TyreResponse.Wake[id];
+        float baseTop=Math.Min(ai.InitialMaxSpeed,profile.TopSpeedMs);
+        float draftCap=baseTop*(1f+(wake>.05f?Math.Min(.042f,.038f*wake):0f));
+        float want=Math.Min(draftCap,cornerLimit);
+        if(!(want>ai.TargetSpeed+.05f))return;
+        var f=Vector3.Normalize(ai.Status.Velocity);
+        float brake=Math.Max(5f,car.AiDeceleration);
+        bool blocked=false;
+        void CheckAhead(Vector3 pos,Vector3 vel,float leadTarget,bool isHuman,bool leadOvertaking,byte otherId){
+            if(blocked)return;
+            if(ai.IsOvertaking&&ai.OvertakeTargetSessionId==otherId)return;
+            var diff=pos-ai.Status.Position;
+            float gap=Vector3.Dot(diff,f);
+            if(gap<=0||gap>52)return;
+            var side=diff-f*gap;
+            float ahead=Vector3.Dot(vel,f);
+            float lat=side.Length(),next=(side+(vel-ahead*f)*.45f).Length();
+            float latLim=isHuman?3.2f:2.75f;
+            if(lat>latLim&&next>latLim-.15f)return;
+            if(ahead<12f){blocked=true;return;}
+            bool leadBraking=leadTarget<ahead-1.2f;
+            float closing=Math.Max(0,v-ahead);
+            // True relative stopping distance against a moving car (not a brick wall):
+            // when the lead car is braking for a normal corner, keep a clean buffer
+            // without triggering a phantom brake wave 40 m back.
+            float relStop=closing*closing/(2*brake*.65f);
+            float guard=(leadBraking?Math.Clamp(11.0f+v*.185f,12.5f,23f):Math.Clamp(7.5f+v*.115f,9.5f,16.5f))
+                +(isHuman?6.0f:0f)+closing*(leadBraking?.75f:.50f)+relStop+(leadOvertaking?4.5f:0f);
+            if(gap<=guard){blocked=true;return;}
+            float extra=leadBraking?(gap-guard)*.40f:(gap-guard)*.65f+2.0f;
+            want=Math.Min(want,ahead+extra);
+        }
+        foreach(var lead in active){
+            if(lead==ai||!lead.Initialized)continue;
+            CheckAhead(lead.Status.Position,lead.Status.Velocity,lead.TargetSpeed,false,lead.IsOvertaking,lead.EntryCar.SessionId);
+        }
+        foreach(var human in manager.EntryCars){
+            if(human.AiControlled||human.IsSpectator||human.Client?.HasSentFirstUpdate!=true)continue;
+            float hv=human.Status.Velocity.Length();
+            CheckAhead(human.Status.Position,human.Status.Velocity,hv,true,false,human.SessionId);
+        }
+        if(!blocked&&want>ai.TargetSpeed+.05f)Request(ai,want);
+    }
+    // High-skill Daytona commitment for all rows with clear corridor ahead,
+    // not exclusively the lead car. Keeps full safety margin behind braking cars.
     void OpenRoad(AiState ai,long ms){
         var car=ai.EntryCar;var v=ai.CurrentSpeed;
         // Keep the original safety margin across the bus stop and its kerbs.
@@ -1894,18 +1980,28 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
         var vel=ai.Status.Velocity;
         if(vel.LengthSquared()<49)return;
         var f=Vector3.Normalize(vel);
-        float clear=14+v*.50f;
+        float clear=Math.Max(14f,v*.22f);
         foreach(var lead in active){
             if(lead==ai)continue;
             var r=lead.Status.Position-ai.Status.Position;
-            if(r.LengthSquared()>150*150)continue;
+            if(r.LengthSquared()>90*90)continue;
             float gap=Vector3.Dot(r,f);
-            if(gap> -6&&gap<clear+Math.Max(0,v-lead.CurrentSpeed)*1.8f)return;
+            if(gap<=0)continue;
+            float lat=(r-f*gap).Length();
+            if(lat>3.2f)continue;
+            bool leadBraking=lead.TargetSpeed<lead.CurrentSpeed-2f;
+            float limit=leadBraking?Math.Max(clear,24f):clear+Math.Max(0,v-lead.CurrentSpeed)*1.25f;
+            if(gap<limit)return;
         }
-        foreach(var other in manager.EntryCars)
-            if(!other.AiControlled&&!other.IsSpectator&&other.Client?.HasSentFirstUpdate==true&&
-                Vector3.DistanceSquared(ai.Status.Position,other.Status.Position)<100*100)return;
-        float target=Math.Min(Math.Min(ai.InitialMaxSpeed,p.TopSpeedMs),Math.Min(push[id],ai.TargetSpeed+1.55f));
+        foreach(var other in manager.EntryCars){
+            if(other.AiControlled||other.IsSpectator||other.Client?.HasSentFirstUpdate!=true)continue;
+            var r=other.Status.Position-ai.Status.Position;
+            float gap=Vector3.Dot(r,f);
+            if(gap>-6f&&gap<Math.Max(24f,v*.35f)&&(r-f*gap).Length()<4.5f)return;
+        }
+        float wake=TyreResponse.Wake[id];
+        float topCap=Math.Min(ai.InitialMaxSpeed,p.TopSpeedMs)*(1f+(wake>.05f?Math.Min(.042f,.038f*wake):0f));
+        float target=Math.Min(topCap,Math.Min(push[id],ai.TargetSpeed+1.55f));
         if(target>ai.TargetSpeed)Request(ai,target);
     }
 
@@ -1923,13 +2019,18 @@ internal sealed class GridRelease(ACServer server,EntryCarManager manager,Sessio
             if(race==null||race.Configuration.Type!=SessionType.Race||race.IsStoppedByRaceControl||
                 race.EndTimeMilliseconds!=0||NJAttack.Attack.FormationActive)return;
             long ms=race.SessionTimeMilliseconds;
-            if(ms<100||ms>10700&&!daytona)return;
+            if(ms<100)return;
             if(race!=current){Array.Clear(due);Array.Clear(refresh);current=race;}
             active.Clear();
             foreach(var c in manager.EntryCars)if(c.AiControlled)c.GetInitializedStates(active);
             foreach(var ai in active){
                 var car=ai.EntryCar;
-                if(ms>10700){OpenRoad(ai,ms);continue;}
+                if(ms>10700){
+                    DraftFollow(ai,ms);
+                    if(daytona)OpenRoad(ai,ms);
+                    continue;
+                }
+                if(!standing)continue;
                 float v=ai.CurrentSpeed;
                 if(!car.AiControlled||car.GetRaceControlMode()!=RaceControlBotControlMode.Automatic||
                    ai.IsOvertaking||v<1||v>53||ai.TargetSpeed>v+1.2f||Math.Abs(ai.SteeringAngleRadians)>.062f||

@@ -4,8 +4,9 @@
 
 ## 1. 当前版本基线
 
-- **统一主干版本**：`v6.7.6.2`
+- **统一主干版本**：`v6.7.6.3`
 - **演进历程**：
+  - Antigravity `6.7.6.3`（沿 `6.7.6.2` 主干演进）：修复头车与中后排配速差（`GridRelease.OpenRoad` 方向性同车道检查 + 全赛道 `GridRelease.DraftFollow` 消除直道 31 m 空气墙与远端链式误刹波）、全物理模式启用对齐 AC 单机 1.0x 的 `TyreResponse` 空气尾流并通过 CSP `EXTRA_RULES` 补齐 `SLIPSTREAM_MULT = 1`、放开 `NJAttack` 直道/全油倾斜弯近距抽头超车、`DrivingGuide` 读取 `drivetrain.ini [GEARBOX] CHANGE_UP_TIME` 还原升挡断油；不改马力/下压力/抓地力/独跑极速，不加橡皮筋。
   - Antigravity `6.7.6.2`（沿 Codex `6.7.6.1` 主干演进）：新增 `KunosStreetPacks.cs`（8 套性能分阶 Kunos 原版街车包，覆盖 78 款纯官方街车 + 「Kunos 原厂巡礼」33 条官方原版环赛布局），保持 `RaceSettings.ids` 0–5、`free` 索引 6 与 `f3_2026` 位于 `GroupStore.Classics` 末尾，接入 `ProfileSync`、`Setup.Migrate`、`NJ7 + META7?` 与均衡车阵轮换，完整保留 `6.7.6.1` 的 `NJFormation.dll` 与赛后回场。
   - 6.7.6.1 新增单车完赛判定与维修位检查，仅读取本地 CSP 回场限速和时限。修改服务端版本时须复核固定步回调、车辆控制交接、发车和中途重赛，验证无进站路线、错位、空位被占用和结算超时。位置平滑只作用于 AI 发送副本。
   - 6.7.6 在 NJFormation 中对发送副本做时间校正。需对照旧版车身轨迹、同帧重复包和两种格式。保留私人房间回环检测、CSP 旧选项恢复、时间门缓存失效和分段按钮缩放检查。
